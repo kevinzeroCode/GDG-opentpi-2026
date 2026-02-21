@@ -18,7 +18,7 @@ const useDifyAPI = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ***REMOVED_DIFY_KEY***` 
+          'Authorization': `Bearer ${import.meta.env.VITE_DIFY_API_KEY}` 
         },
         body: JSON.stringify({
           inputs: {
