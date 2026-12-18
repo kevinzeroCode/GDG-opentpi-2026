@@ -48,11 +48,6 @@ class Settings(BaseSettings):
     digirunner_username: str = "manager"
     digirunner_password: str = ""  # 必須透過環境變數設定
 
-    # 向下相容（若仍有舊程式碼用此變數）
-    @property
-    def digirunner_url(self) -> str:
-        return "http://localhost:31080"
-
     @property
     def db_dsn(self) -> str:
         return (

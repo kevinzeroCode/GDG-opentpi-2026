@@ -34,8 +34,10 @@ services:
 
   digirunner:
     image: tpisoftwareopensource/digirunner-open-source
+    # 只綁定 loopback：管理台（/dgrv4/login）不對外開放。
+    # 同一 Docker 網路內的服務仍可透過 digirunner:18080 存取。
     ports:
-      - "31080:18080"
+      - "127.0.0.1:31080:18080"
     environment:
       - TZ=Asia/Taipei
       - SPRING_DATASOURCE_URL=jdbc:h2:file:/opt/digirunner/data/dgrdb;DB_CLOSE_DELAY=-1;NON_KEYWORDS=VALUE;Mode=MySQL

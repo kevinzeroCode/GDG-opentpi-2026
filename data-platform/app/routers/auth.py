@@ -21,8 +21,8 @@ class LoginRequest(BaseModel):
 
 
 class AuthResponse(BaseModel):
+    # 注意：DigiRunner 服務帳號 token 只存在伺服器端，絕不回傳給瀏覽器。
     access_token: str
-    dgr_token: str | None = None
     user_id: int
     username: str
     email: str
@@ -54,10 +54,8 @@ async def register(body: RegisterRequest):
     hashed = auth_service.hash_password(body.password)
     user = await create_user(body.username, body.email, hashed)
     token = auth_service.create_access_token(user["id"], user["username"])
-    dgr_token = await auth_service.get_digirunner_token()
     return AuthResponse(
         access_token=token,
-        dgr_token=dgr_token,
         user_id=user["id"],
         username=user["username"],
         email=user["email"],
@@ -70,10 +68,8 @@ async def login(body: LoginRequest):
     if not user or not auth_service.verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="帳號或密碼錯誤")
     token = auth_service.create_access_token(user["id"], user["username"])
-    dgr_token = await auth_service.get_digirunner_token()
     return AuthResponse(
         access_token=token,
-        dgr_token=dgr_token,
         user_id=user["id"],
         username=user["username"],
         email=user["email"],
