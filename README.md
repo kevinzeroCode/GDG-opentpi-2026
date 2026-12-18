@@ -35,7 +35,7 @@ flowchart TD
             NGINX["nginx\nPort 443 SSL · Port 80 → redirect HTTPS"]
             CERTBOT["certbot\nSSL Auto-Renewal"]
             FRONTEND["frontend nginx · Port 80\nReact Static Files + API Proxy"]
-            DIGI["DigiRunner · Port 31080\nTWSE & FinMind API Proxy"]
+            DIGI["DigiRunner · 內部 :18080（管理台僅 127.0.0.1:31080）\nFinMind 額度備援閘道"]
         end
 
         subgraph DP["Docker Compose: data-platform"]
@@ -58,9 +58,9 @@ flowchart TD
     NGINX -->|"proxy :80"| FRONTEND
     CERTBOT -. "Renew cert" .-> LE
     FRONTEND -->|"/api/"| FASTAPI
-    FRONTEND -->|"/twse/ /finmind/"| DIGI
-    FRONTEND -. "/dify/ proxy" .-> DIFY
-    FASTAPI -->|"Workflow API"| DIFY
+    FASTAPI -->|"FinMind 額度 ≥ 550 時備援"| DIGI
+    DIGI -->|"finmind-stock"| FINMIND
+    FASTAPI -->|"Workflow API（直連）"| DIFY
     DIFY -. "Callback: GET /candles" .-> FASTAPI
     FASTAPI --- PG
     FASTAPI --- REDIS
@@ -75,12 +75,22 @@ flowchart TD
 | 元件 | 技術 | Port | 說明 |
 |------|------|------|------|
 | 前端 | React 18 + Vite + Tailwind CSS | 80 | nginx 容器化，靜態建置 |
-| nginx | nginx:alpine | 80 | 靜態服務 + 反向代理 `/api/`、`/twse/`、`/dify/` |
+| nginx | nginx:alpine | 80 | 靜態服務 + 反向代理 `/api/`、`/gnews/`（不再對外代理第三方金鑰路由） |
 | data-platform | FastAPI + asyncpg | 8000 | 認證、AI 轉發、ETL、watchlist、K 線 cache |
 | PostgreSQL | postgres:16-alpine | 5432 | 股價歷史、使用者、watchlist、ETL 紀錄 |
 | Redis | redis:7-alpine | 6379 | TWSE 即時行情快取（30s TTL） |
-| DigiRunner | tpisoftware/digirunner | 18080 | API Gateway（保留備用） |
+| DigiRunner | tpisoftware/digirunner | 18080（內部）/ 31080（僅本機管理台） | API Gateway：FinMind 額度備援，詳見 [digirunner/README.md](digirunner/README.md) |
 | Dify Cloud | api.dify.ai | — | AI Workflow，股票技術分析助手 |
+
+### DigiRunner 整合（API Gateway）
+
+DigiRunner 是後端與 FinMind 之間的額度備援閘道，**只存在於 Docker 內部網路，不直接對外**。
+
+- **用途**：FinMind 每日免費額度 600 次，超過 550 次門檻時，後端改由 DigiRunner 的 `finmind-stock` 路由轉發。
+- **安全**：管理台僅綁定 `127.0.0.1:31080`；服務帳號密碼以 base64 傳送；登入回應不再包含 gateway token；第三方金鑰（Dify、FinMind）只存在後端。
+- **不經過 DigiRunner 的呼叫**：TWSE 即時行情、Dify AI 分析、Google News。
+
+完整的架構圖、安全模型、操作手冊（匯入路由、更換密碼、驗證 token）與故障排除，請見 **[digirunner/README.md](digirunner/README.md)**。
 
 ---
 
