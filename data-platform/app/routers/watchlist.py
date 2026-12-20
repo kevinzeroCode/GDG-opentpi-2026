@@ -1,6 +1,8 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from app.models.schemas import WatchlistItem, WatchlistResponse
+from app.models.schemas import (
+    WatchlistItem, WatchlistAddRequest, WatchlistResponse, normalize_ticker,
+)
 from app.services import db_service
 from app.routers.auth import get_current_user, security
 
@@ -27,12 +29,17 @@ async def get_watchlist(user: dict | None = Depends(optional_current_user)):
 
 
 @router.post("")
-async def add_watchlist(item: WatchlistItem, user: dict = Depends(get_current_user)):
+async def add_watchlist(item: WatchlistAddRequest, user: dict = Depends(get_current_user)):
     await db_service.add_to_watchlist_for_user(user["id"], item.ticker, item.name)
     return {"ok": True}
 
 
 @router.delete("/{ticker}")
 async def remove_watchlist(ticker: str, user: dict = Depends(get_current_user)):
+    # 與新增用同一套正規化，`2330 `、全形都能刪到 `2330`
+    try:
+        ticker = normalize_ticker(ticker)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     await db_service.remove_from_watchlist_for_user(user["id"], ticker)
     return {"ok": True}

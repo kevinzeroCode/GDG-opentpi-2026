@@ -104,6 +104,58 @@ async def test_two_users_are_isolated(client):
     assert [i["ticker"] for i in bob] == ["2317"]
 
 
+# ── ticker 輸入驗證 ────────────────────────────────────────────────────────
+
+async def test_empty_ticker_is_rejected(client):
+    c, store = client
+    r = await c.post("/api/watchlist", json={"ticker": ""}, headers=_h("tok-alice"))
+    assert r.status_code == 422
+    assert store == {}
+
+
+@pytest.mark.parametrize("sent, saved", [
+    ("2330", "2330"),
+    (" 2330 ", "2330"),      # 前後空白
+    ("２３３０", "2330"),     # 全形數字（中文輸入法）
+    ("00632r", "00632R"),    # 小寫 ETF 代號
+])
+async def test_ticker_is_normalized_before_saving(client, sent, saved):
+    c, store = client
+    r = await c.post("/api/watchlist", json={"ticker": sent}, headers=_h("tok-alice"))
+    assert r.status_code == 200
+    assert [i["ticker"] for i in store[1]] == [saved]
+
+
+@pytest.mark.parametrize("sent", [
+    "23/30",         # 含 /：存得進去但 DELETE 的網址對不到路由，永遠刪不掉
+    "233",           # 太短
+    pytest.param("A" * 10000, id="10000-chars"),  # 太長
+    "<script>",      # 非英數字
+])
+async def test_invalid_ticker_is_rejected(client, sent):
+    c, store = client
+    r = await c.post("/api/watchlist", json={"ticker": sent}, headers=_h("tok-alice"))
+    assert r.status_code == 422
+    assert store == {}
+
+
+async def test_delete_uses_same_normalization(client):
+    c, store = client
+    await c.post("/api/watchlist", json={"ticker": "2330"}, headers=_h("tok-alice"))
+    r = await c.delete("/api/watchlist/%EF%BC%92%EF%BC%93%EF%BC%93%EF%BC%90", headers=_h("tok-alice"))  # 全形 ２３３０
+    assert r.status_code == 200
+    assert store[1] == []
+
+
+async def test_get_still_returns_legacy_rows_that_break_new_rules(client):
+    """舊資料可能有空白或小寫；新規則只管新增，GET 不能因此變成 500。"""
+    c, store = client
+    store[1] = [{"ticker": "2330 ", "name": None}, {"ticker": "", "name": None}]
+    r = await c.get("/api/watchlist", headers=_h("tok-alice"))
+    assert r.status_code == 200
+    assert [i["ticker"] for i in r.json()["items"]] == ["2330 ", ""]
+
+
 # ── 真的 PostgreSQL：舊表 ticker 主鍵移除後，兩人可收藏同一檔 ──────────────
 # 設定 TEST_DATABASE_DSN 才會執行；會建立並清除測試資料。
 
