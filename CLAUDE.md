@@ -9,6 +9,45 @@
 
 - 路線圖：`distributed-roadmap.md` v0.3（E1、E2）
 - 追蹤：issues #7–#16；下週：#17（DigiRunner 當前端入口）
+- **任務細節以 GitHub issue 為準**，這份檔案只放規則與約定；進度看 issue 的勾選框，不要在這裡記進度。
+
+## 開始一個任務的流程（給 Claude）
+
+使用者說「做 #N」時，依序：
+
+1. `gh issue view N` 讀完整需求、驗收條件與依賴；依賴的 issue 還沒合併就先告訴使用者，不要硬做。
+2. 確認這張 issue 屬於使用者負責的那一欄（見「本週分工」），不是的話先問。
+3. 從最新的 `dev` 開分支：`git fetch && git switch -c feat/<N>-<簡短名稱> origin/dev`（或依下方 worktree 規則開 worktree）。
+4. 只改這張 issue 需要的檔案；碰到對方負責的檔案先停下來問。
+5. 依驗收條件補測試，跑 `pytest`（後端）或 `npm run build`（前端），全過才算完成。
+6. 開 PR 到 `dev`，描述寫 `Closes #N` 與驗證方式，請另一個人 review。
+7. 在 issue 上勾選完成的項目。
+
+## 平行開發：多個 session ＋ git worktree
+
+同一個人可以同時開 2 個 Claude Code session 做彼此獨立的 issue，每個 session 用自己的 worktree，避免互相改到檔案。
+
+```bash
+# 在 repo 旁邊開一個 worktree（以 #14 為例）
+git fetch
+git worktree add ../GDG-opentpi-2026-14 -b feat/14-frontend-token origin/dev
+cd ../GDG-opentpi-2026-14 && claude
+# 做完、PR 合併後清掉
+git worktree remove ../GDG-opentpi-2026-14
+```
+
+**可以平行的組合**（其餘請依序做）：
+
+| 人 | 先做 | 完成後可同時開 |
+|---|---|---|
+| A | #8 事件工具 | #9 worker、#10 的 ETL 事件部分；#10 的 DigiRunner 出口部分不依賴 #8，一開始就能另開 session 做 |
+| B | #12 Firebase token 驗證 | #13 watchlist API、#15 遷移腳本；#14 前端照「認證」約定寫，一開始就能另開 session 做 |
+
+**worktree 注意事項**
+- 每個 worktree 要各自安裝依賴（`npm install`、Python venv），它們不共用 `node_modules`。
+- `docker compose` 同時只跑一套（埠 8000、postgres、redis 會衝突）；要同時跑就加 `-p <名稱>` 並改對外埠。
+- 兩個 worktree 都要改共用檔案（`config.py`、`requirements.txt`）時，先合併一個，另一個 rebase 後再繼續。
+- 一個人最多同時 2 個 session，否則 review 跟不上。
 
 ## 專案結構
 
