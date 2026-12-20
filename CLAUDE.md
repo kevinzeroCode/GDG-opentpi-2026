@@ -88,6 +88,7 @@ pytest                            # pyproject.toml 已設 asyncio_mode=auto、te
 - 後端需要登入的路由一律用 `Depends(get_current_user)`（`app/routers/auth.py`）。
 - `get_current_user` 驗證 Firebase ID token，回傳 `{"id": int, "email": str, "firebase_uid": str}`；`id` 是 `app_users.id`，業務資料一律存這個 `id`，不存 Firebase uid。
 - 無 token 或 token 無效回 **401**。不再有「匿名寫入共用表」的分支。
+- 例外：可以給未登入者看的 GET 用 `optional_current_user`（見 `routers/watchlist.py`）：沒帶 token 回未登入的結果，有帶但無效仍回 401。`GET /api/watchlist` 未登入回**空清單**。
 - 前端呼叫後端時帶 `Authorization: Bearer <Firebase ID token>`，token 從 `getAuthToken()`（`src/utils/authToken.js`）取得，不要自己存進 sessionStorage。
 - 舊的 `/api/auth/register`、`/api/auth/login` 已 deprecated，不要再新增呼叫。
 
