@@ -11,3 +11,8 @@ data-platform/**/*.pyc
 
 # Claude Code 個人設定（不共享）
 CLAUDE.local.md
+
+# Firebase / GCP service account 金鑰（#15 遷移腳本用，只放執行者本機）
+*service-account*.json
+*serviceAccount*.json
+*-firebase-adminsdk-*.json
