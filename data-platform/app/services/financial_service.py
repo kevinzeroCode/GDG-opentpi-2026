@@ -4,7 +4,7 @@ import threading
 from datetime import datetime, timezone, timedelta
 from typing import Any
 import asyncpg
-from app.services.db_service import get_pool
+from app.services.db_service import get_pool, save_etl_run, get_last_etl_run
 from app.services.finmind_client import QuotaExceededError
 
 logger = logging.getLogger(__name__)
@@ -187,9 +187,29 @@ async def run_financial_etl(manual: bool = False) -> dict:
             "errors": errors,
         }
 
+    try:
+        await save_etl_run(
+            datetime.fromisoformat(started),
+            datetime.fromisoformat(finished),
+            trigger,
+            status,
+            total_rows,
+            errors,
+            tickers,
+            job="financial",
+        )
+    except Exception:
+        logger.exception("Failed to persist financial ETL run to DB")
+
     print(f"✅ 財務 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
     return _last_run
 
 
 async def get_last_run_status() -> dict:
-    return _last_run
+    """回傳財務 ETL 最後一筆紀錄（只讀資料庫）。"""
+    try:
+        db_run = await get_last_etl_run("financial")
+    except Exception:
+        logger.exception("Failed to fetch last financial ETL run from DB")
+        return {"status": "unknown"}
+    return db_run or {"status": "none"}

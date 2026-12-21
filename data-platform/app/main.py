@@ -2,8 +2,6 @@ import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from apscheduler.triggers.cron import CronTrigger
 
 from app.config import settings
 from app.routers import stock, ai, watchlist, etl, auth, financial, chips
@@ -16,11 +14,6 @@ from app.services.db_service import (
     ensure_institutional_investors_table, ensure_margin_purchase_table,
 )
 from app.services.cache_service import close_redis
-from app.services.etl_service import run_etl
-from app.services.financial_service import run_financial_etl
-from app.services.chips_service import run_chips_etl
-
-scheduler = AsyncIOScheduler(timezone="Asia/Taipei")
 
 
 @asynccontextmanager
@@ -41,34 +34,11 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"⚠️  DB 連線失敗，部分功能不可用：{e}")
 
-    # 排程：股價 — 每日 18:05
-    scheduler.add_job(
-        run_etl,
-        CronTrigger(hour=18, minute=5, timezone="Asia/Taipei"),
-        id="daily_etl",
-        replace_existing=True,
-    )
-    # 排程：籌碼（三大法人 + 融資融券）— 每日 18:30
-    scheduler.add_job(
-        run_chips_etl,
-        CronTrigger(hour=18, minute=30, timezone="Asia/Taipei"),
-        id="daily_chips_etl",
-        replace_existing=True,
-    )
-    # 排程：財務（月營收 + 季報）— 每月 1 日 09:00
-    scheduler.add_job(
-        run_financial_etl,
-        CronTrigger(day=1, hour=9, minute=0, timezone="Asia/Taipei"),
-        id="monthly_financial_etl",
-        replace_existing=True,
-    )
-    scheduler.start()
-    print("🕕 ETL 排程已啟動（股價 18:05 / 籌碼 18:30 / 財務每月 1 日）")
+    # 排程已移到 worker 行程（app/worker.py），API 只負責接受請求與發布事件。
 
     yield
 
     # 關閉
-    scheduler.shutdown(wait=False)
     await close_pool()
     await close_redis()
     print("🛑 數據中台已關閉")

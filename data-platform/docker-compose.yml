@@ -17,6 +17,25 @@ services:
     networks:
       - platform_internal
 
+  # ETL 排程與事件消費者（不對外開 port；與 API 共用映像與設定）
+  worker:
+    build: .
+    command: python -m app.worker
+    env_file:
+      - .env
+    environment:
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - REDIS_URL=redis://redis:6379/1
+    volumes:
+      - ./app:/app/app
+    depends_on:
+      - postgres
+      - redis
+    restart: unless-stopped
+    networks:
+      - platform_internal
+
   data-platform:
     build: .
     ports:

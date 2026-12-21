@@ -5,10 +5,14 @@ from datetime import date, timedelta, datetime as dt
 from datetime import datetime, timezone
 from typing import Any
 import asyncpg
+from zoneinfo import ZoneInfo
 from app.services.db_service import get_pool, save_etl_run, get_last_etl_run
+from app.services.events import publish_event
 from app.services.finmind_client import QuotaExceededError
 
 logger = logging.getLogger(__name__)
+TAIPEI_TZ = ZoneInfo("Asia/Taipei")
+MARKET_CLOSED_EVENT = "market.session.closed"
 _last_run_lock = threading.Lock()
 
 # 預設追蹤股票清單（會與 watchlist 合併）
@@ -164,33 +168,52 @@ async def run_etl(manual: bool = False) -> dict:
             "errors": errors,
         }
 
-    # Persist to DB (best effort — don't crash ETL if DB write fails)
+    # 寫入 DB；失敗只記 log，不讓 ETL 本身失敗
     try:
-        from datetime import datetime as _dt
-        asyncio.get_event_loop().create_task(
-            save_etl_run(
-                _dt.fromisoformat(started),
-                _dt.fromisoformat(finished),
-                trigger,
-                status,
-                total_rows,
-                errors,
-                tickers,
-            )
+        await save_etl_run(
+            dt.fromisoformat(started),
+            dt.fromisoformat(finished),
+            trigger,
+            status,
+            total_rows,
+            errors,
+            tickers,
+            job="stock",
         )
     except Exception:
         logger.exception("Failed to persist ETL run to DB")
+
+    # 收盤事件：只在未被配額中斷時發布，讓指標服務拿到完整資料
+    quota_hit = any("quota exceeded" in e for e in errors)
+    if quota_hit:
+        logger.warning("FinMind 配額中斷，不發布 %s", MARKET_CLOSED_EVENT)
+    else:
+        try:
+            trade_date = datetime.now(TAIPEI_TZ).date().isoformat()
+            symbols_failed = len(errors)
+            await publish_event(
+                MARKET_CLOSED_EVENT,
+                MARKET_CLOSED_EVENT,
+                {
+                    "trade_date": trade_date,
+                    "markets": ["TWSE"],
+                    "symbols_ingested": max(len(tickers) - symbols_failed, 0),
+                    "symbols_failed": symbols_failed,
+                },
+                idempotency_key=f"{MARKET_CLOSED_EVENT}:{trade_date}",
+            )
+        except Exception:
+            logger.warning("發布 %s 失敗，ETL 結果已保存", MARKET_CLOSED_EVENT, exc_info=True)
 
     print(f"✅ ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
     return _last_run
 
 
 async def get_last_run_status() -> dict:
-    """Return last ETL status; prefer DB, fall back to in-memory."""
+    """回傳股價 ETL 最後一筆紀錄（只讀資料庫，避免跨行程讀到過期的記憶體狀態）。"""
     try:
-        db_run = await get_last_etl_run()
-        if db_run:
-            return db_run
+        db_run = await get_last_etl_run("stock")
     except Exception:
         logger.exception("Failed to fetch last ETL run from DB")
-    return _last_run
+        return {"status": "unknown"}
+    return db_run or {"status": "none"}

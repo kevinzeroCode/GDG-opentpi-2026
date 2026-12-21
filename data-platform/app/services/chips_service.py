@@ -4,7 +4,7 @@ import threading
 from datetime import datetime, timezone, timedelta
 from typing import Any
 import asyncpg
-from app.services.db_service import get_pool
+from app.services.db_service import get_pool, save_etl_run, get_last_etl_run
 from app.services.finmind_client import QuotaExceededError
 
 logger = logging.getLogger(__name__)
@@ -188,12 +188,32 @@ async def run_chips_etl(manual: bool = False) -> dict:
             "errors": errors,
         }
 
+    try:
+        await save_etl_run(
+            datetime.fromisoformat(started),
+            datetime.fromisoformat(finished),
+            trigger,
+            status,
+            total_rows,
+            errors,
+            tickers,
+            job="chips",
+        )
+    except Exception:
+        logger.exception("Failed to persist chips ETL run to DB")
+
     print(f"✅ 籌碼 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
     return _last_run
 
 
 async def get_last_run_status() -> dict:
-    return _last_run
+    """回傳籌碼 ETL 最後一筆紀錄（只讀資料庫）。"""
+    try:
+        db_run = await get_last_etl_run("chips")
+    except Exception:
+        logger.exception("Failed to fetch last chips ETL run from DB")
+        return {"status": "unknown"}
+    return db_run or {"status": "none"}
 
 
 async def fetch_and_save_institutional_on_demand(ticker: str, days: int = 60) -> None:
