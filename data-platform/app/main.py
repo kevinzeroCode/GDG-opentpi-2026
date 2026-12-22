@@ -30,9 +30,9 @@ async def lifespan(app: FastAPI):
         await ensure_month_revenue_table()
         await ensure_institutional_investors_table()
         await ensure_margin_purchase_table()
-        print("✅ 數據中台啟動成功（DB 已連線）")
+        print("[OK] 數據中台啟動成功（DB 已連線）")
     except Exception as e:
-        print(f"⚠️  DB 連線失敗，部分功能不可用：{e}")
+        print(f"[WARN]  DB 連線失敗，部分功能不可用：{e}")
 
     # 排程已移到 worker 行程（app/worker.py），API 只負責接受請求與發布事件。
 
@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI):
     # 關閉
     await close_pool()
     await close_redis()
-    print("🛑 數據中台已關閉")
+    print("[STOP] 數據中台已關閉")
 
 
 app = FastAPI(

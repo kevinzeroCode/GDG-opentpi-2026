@@ -121,7 +121,7 @@ async def run_etl(manual: bool = False) -> dict:
             "errors": [],
         }
 
-    print(f"🔄 ETL 開始 ({trigger}) — {started}")
+    print(f"[RUN] ETL 開始 ({trigger}) — {started}")
 
     pool = await get_pool()
     tickers = await _get_tickers_to_sync(pool)
@@ -134,13 +134,13 @@ async def run_etl(manual: bool = False) -> dict:
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
             if start_date > today:
-                print(f"  ⏭  {ticker} 資料已是最新，跳過")
+                print(f"  [SKIP]  {ticker} 資料已是最新，跳過")
                 continue
 
             rows = await _fetch_finmind(ticker, start_date)
             inserted = await _insert_rows(pool, ticker, rows)
             total_rows += inserted
-            print(f"  ✅ {ticker}：新增 {inserted} 筆（從 {start_date}）")
+            print(f"  [OK] {ticker}：新增 {inserted} 筆（從 {start_date}）")
 
             # 避免打太快被 FinMind 限流
             await asyncio.sleep(0.5)
@@ -153,7 +153,7 @@ async def run_etl(manual: bool = False) -> dict:
         except Exception as e:
             msg = f"{ticker}: {e}"
             errors.append(msg)
-            print(f"  ❌ {msg}")
+            print(f"  [ERR] {msg}")
 
     finished = datetime.now().isoformat()
     status = "error" if errors else "success"
@@ -205,7 +205,7 @@ async def run_etl(manual: bool = False) -> dict:
         except Exception:
             logger.warning("發布 %s 失敗，ETL 結果已保存", MARKET_CLOSED_EVENT, exc_info=True)
 
-    print(f"✅ ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
+    print(f"[OK] ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
     return _last_run
 
 
