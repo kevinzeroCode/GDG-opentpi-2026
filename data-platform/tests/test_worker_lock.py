@@ -16,22 +16,8 @@ from app.services import locks
 
 @pytest.fixture
 async def fake_redis():
+    # fakeredis 執行 Lua 需要 lupa（已列於 requirements-dev），因此這裡跑的是 locks.py 的真實腳本。
     fake = fakeredis.FakeAsyncRedis(decode_responses=True)
-
-    # fakeredis 執行 Lua 需要 lupa 套件，而 requirements-dev 目前沒有。
-    # 這裡以 Python 模擬 locks.py 兩支腳本的語意（比對 token 後 DEL 或 EXPIRE），
-    # 腳本文字本身的 Lua 語法不在測試範圍內。
-    async def _emulated_eval(script, numkeys, key, *args):
-        token = args[0]
-        if await fake.get(key) != token:
-            return 0
-        if "expire" in script:
-            await fake.expire(key, int(args[1]))
-        else:
-            await fake.delete(key)
-        return 1
-
-    fake.eval = _emulated_eval
 
     async def _get_redis():
         return fake
