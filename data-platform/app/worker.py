@@ -38,9 +38,17 @@ from app.services.db_service import (
 from app.services.etl_service import run_etl
 from app.services.events import consume
 from app.services.financial_service import run_financial_etl
-from app.services.locks import acquire_job_lock, release_job_lock
+from app.services.locks import (
+    LOCK_TTL_SECONDS,
+    acquire_job_lock,
+    release_job_lock,
+    renew_job_lock,
+)
 
 logger = logging.getLogger("worker")
+
+# 續期間隔：TTL 的三分之一，即使錯過一次續期仍有兩次機會在 TTL 內續上
+RENEW_INTERVAL_SECONDS = LOCK_TTL_SECONDS // 3
 
 STREAM = "etl.requested"
 GROUP = "etl-worker"
@@ -67,18 +75,44 @@ async def _init_db() -> None:
     await ensure_margin_purchase_table()
 
 
+async def _renew_loop(
+    job: str,
+    token: str,
+    interval: float = RENEW_INTERVAL_SECONDS,
+    ttl: int = LOCK_TTL_SECONDS,
+) -> None:
+    """ETL 執行期間定期延長鎖的 TTL，避免長時間執行時鎖過期而被別的 worker 拿走。
+
+    - 鎖已不屬於此 token：記錄 error 並結束迴圈。ETL 本身不會被中斷（中途取消可能留下不完整資料），
+      需由人工確認是否有重複執行。
+    - Redis 暫時失敗：記錄 warning，等下一輪再試。
+    """
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            if not await renew_job_lock(job, token, ttl=ttl):
+                logger.error("ETL %s 鎖已遺失（不再屬於本次執行），停止續期", job)
+                return
+        except Exception:
+            logger.warning("ETL %s 續期失敗（Redis 錯誤），下一輪重試", job, exc_info=True)
+
+
 async def _run_job(job: str, manual: bool) -> bool:
     """取得鎖後執行指定 ETL。取不到鎖回傳 False（略過）。"""
     token = await acquire_job_lock(job)
     if token is None:
         logger.warning("ETL %s 已在執行中（鎖被占用），本次略過 manual=%s", job, manual)
         return False
+    renew_task = asyncio.create_task(_renew_loop(job, token))
     try:
         logger.info("ETL %s 開始 manual=%s", job, manual)
         await RUNNERS[job](manual=manual)
         logger.info("ETL %s 結束", job)
         return True
     finally:
+        renew_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await renew_task
         try:
             await release_job_lock(job, token)
         except Exception:
