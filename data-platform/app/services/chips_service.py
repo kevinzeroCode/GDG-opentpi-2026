@@ -126,7 +126,7 @@ async def run_chips_etl(manual: bool = False) -> dict:
             "errors": [],
         }
 
-    print(f"[RUN] 籌碼 ETL 開始 ({trigger}) — {started}")
+    logger.info(f"[RUN] 籌碼 ETL 開始 ({trigger}) — {started}")
 
     pool = await get_pool()
     tickers = await _get_tickers_to_sync(pool)
@@ -142,16 +142,16 @@ async def run_chips_etl(manual: bool = False) -> dict:
                 rows = await _fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", ticker, start_date)
                 inserted = await _insert_institutional_rows(pool, rows)
                 total_rows += inserted
-                print(f"  [OK] {ticker} 三大法人：新增 {inserted} 筆")
+                logger.info(f"  [OK] {ticker} 三大法人：新增 {inserted} 筆")
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
-            print(f"  !! {msg}")
+            logger.warning(f"  !! {msg}")
             break
         except Exception as e:
             msg = f"{ticker} 三大法人: {e}"
             errors.append(msg)
-            print(f"  [ERR] {msg}")
+            logger.error(f"  [ERR] {msg}")
 
         await asyncio.sleep(0.3)
 
@@ -162,16 +162,16 @@ async def run_chips_etl(manual: bool = False) -> dict:
                 rows = await _fetch_finmind("TaiwanStockMarginPurchaseShortSale", ticker, start_date)
                 inserted = await _insert_margin_rows(pool, rows)
                 total_rows += inserted
-                print(f"  [OK] {ticker} 融資融券：新增 {inserted} 筆")
+                logger.info(f"  [OK] {ticker} 融資融券：新增 {inserted} 筆")
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
-            print(f"  !! {msg}")
+            logger.warning(f"  !! {msg}")
             break
         except Exception as e:
             msg = f"{ticker} 融資融券: {e}"
             errors.append(msg)
-            print(f"  [ERR] {msg}")
+            logger.error(f"  [ERR] {msg}")
 
         await asyncio.sleep(0.3)
 
@@ -202,7 +202,7 @@ async def run_chips_etl(manual: bool = False) -> dict:
     except Exception:
         logger.exception("Failed to persist chips ETL run to DB")
 
-    print(f"[OK] 籌碼 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
+    logger.info(f"[OK] 籌碼 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
     return _last_run
 
 
