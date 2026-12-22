@@ -29,6 +29,19 @@ _last_run: dict[str, Any] = {
 }
 
 
+def _last_trading_day(now: datetime) -> date:
+    """最近一個交易日的近似值：週六、週日回推到週五。
+
+    注意：這是近似，沒有處理國定假日與補班日（目前沒有可靠的交易日曆來源）。
+    """
+    day = now.astimezone(TAIPEI_TZ).date()
+    if day.weekday() == 5:  # 週六
+        return day - timedelta(days=1)
+    if day.weekday() == 6:  # 週日
+        return day - timedelta(days=2)
+    return day
+
+
 async def _get_last_date(pool: asyncpg.Pool, ticker: str) -> str:
     """查詢 DB 中該股票最新的日期，決定增量起始點。"""
     row = await pool.fetchrow(
@@ -68,15 +81,21 @@ async def _insert_rows(pool: asyncpg.Pool, ticker: str, rows: list[dict]) -> int
         for row in rows
     ]
 
-    await pool.executemany(
+    # 以 unnest 批次寫入並用 RETURNING 取得「真的新增」的筆數；
+    # ON CONFLICT DO NOTHING 跳過的列不會被計入。
+    cols = list(zip(*values))
+    inserted_rows = await pool.fetch(
         """
         INSERT INTO stock_history (stock_id, date, open, high, low, close, volume)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        SELECT * FROM unnest($1::text[], $2::date[], $3::numeric[], $4::numeric[],
+                             $5::numeric[], $6::numeric[], $7::bigint[])
         ON CONFLICT (stock_id, date) DO NOTHING
+        RETURNING 1
         """,
-        values,
+        list(cols[0]), list(cols[1]), list(cols[2]), list(cols[3]),
+        list(cols[4]), list(cols[5]), list(cols[6]),
     )
-    return len(values)
+    return len(inserted_rows)
 
 
 async def _get_tickers_to_sync(pool: asyncpg.Pool) -> list[str]:
@@ -121,12 +140,14 @@ async def run_etl(manual: bool = False) -> dict:
             "errors": [],
         }
 
-    print(f"[RUN] ETL 開始 ({trigger}) — {started}")
+    logger.info(f"[RUN] ETL 開始 ({trigger}) — {started}")
 
     pool = await get_pool()
     tickers = await _get_tickers_to_sync(pool)
     total_rows = 0
     errors = []
+    symbols_ingested = 0  # 真的寫入新資料的股票
+    symbols_skipped = 0   # 已是最新或沒有新列，未寫入任何資料
 
     for ticker in tickers:
         try:
@@ -134,13 +155,18 @@ async def run_etl(manual: bool = False) -> dict:
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
             if start_date > today:
-                print(f"  [SKIP]  {ticker} 資料已是最新，跳過")
+                logger.info(f"  [SKIP]  {ticker} 資料已是最新，跳過")
+                symbols_skipped += 1
                 continue
 
             rows = await _fetch_finmind(ticker, start_date)
             inserted = await _insert_rows(pool, ticker, rows)
             total_rows += inserted
-            print(f"  [OK] {ticker}：新增 {inserted} 筆（從 {start_date}）")
+            if inserted > 0:
+                symbols_ingested += 1
+            else:
+                symbols_skipped += 1
+            logger.info(f"  [OK] {ticker}：新增 {inserted} 筆（從 {start_date}）")
 
             # 避免打太快被 FinMind 限流
             await asyncio.sleep(0.5)
@@ -148,12 +174,12 @@ async def run_etl(manual: bool = False) -> dict:
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
-            print(f"  !! {msg}")
+            logger.warning(f"  !! {msg}")
             break
         except Exception as e:
             msg = f"{ticker}: {e}"
             errors.append(msg)
-            print(f"  [ERR] {msg}")
+            logger.error(f"  [ERR] {msg}")
 
     finished = datetime.now().isoformat()
     status = "error" if errors else "success"
@@ -189,23 +215,23 @@ async def run_etl(manual: bool = False) -> dict:
         logger.warning("FinMind 配額中斷，不發布 %s", MARKET_CLOSED_EVENT)
     else:
         try:
-            trade_date = datetime.now(TAIPEI_TZ).date().isoformat()
-            symbols_failed = len(errors)
+            trade_date = _last_trading_day(datetime.now(TAIPEI_TZ)).isoformat()
             await publish_event(
                 MARKET_CLOSED_EVENT,
                 MARKET_CLOSED_EVENT,
                 {
                     "trade_date": trade_date,
                     "markets": ["TWSE"],
-                    "symbols_ingested": max(len(tickers) - symbols_failed, 0),
-                    "symbols_failed": symbols_failed,
+                    "symbols_ingested": symbols_ingested,
+                    "symbols_skipped": symbols_skipped,
+                    "symbols_failed": len(errors),
                 },
                 idempotency_key=f"{MARKET_CLOSED_EVENT}:{trade_date}",
             )
         except Exception:
             logger.warning("發布 %s 失敗，ETL 結果已保存", MARKET_CLOSED_EVENT, exc_info=True)
 
-    print(f"[OK] ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
+    logger.info(f"[OK] ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
     return _last_run
 
 
