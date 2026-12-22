@@ -1,0 +1,80 @@
+# 數據中台 API（FastAPI）。
+#
+# 映像需先在本機建置並匯入 k3d（見 k8s/README.md）：
+#   docker build -t qd-data-platform:dev data-platform
+#   k3d image import -c qd qd-data-platform:dev
+#
+# 注意：映像的 CMD 含 --reload（開發用），這裡明確指定不含 reload 的啟動指令。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-platform
+  namespace: qd
+  labels:
+    app: data-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: data-platform
+  template:
+    metadata:
+      labels:
+        app: data-platform
+    spec:
+      containers:
+        - name: data-platform
+          image: qd-data-platform:dev
+          imagePullPolicy: IfNotPresent
+          command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: app-config
+            - secretRef:
+                name: app-secret
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              memory: 384Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: data-platform
+  namespace: qd
+  labels:
+    app: data-platform
+spec:
+  type: ClusterIP
+  selector:
+    app: data-platform
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

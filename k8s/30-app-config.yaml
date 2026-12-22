@@ -1,0 +1,16 @@
+# 數據中台（api 與 worker 共用）的非機密設定。
+# 機密（JWT_SECRET、DIGIRUNNER_PASSWORD、SCHEDULER_SECRET）請放在 app-secret，見 k8s/README.md。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: qd
+  labels:
+    app: data-platform
+data:
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: stockdb
+  DB_USER: postgres
+  REDIS_URL: redis://redis:6379/1
+  CORS_ORIGINS: http://localhost:5173,http://localhost:5174

@@ -1,0 +1,44 @@
+# ETL worker：排程（18:05 / 18:30 / 每月 1 日 09:00）與 etl.requested 事件消費者。
+#
+# 沒有對外 port。replicas 設為 1；即使多副本，ETL 也由 Redis 鎖確保同一 job 不會同時執行。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: qd
+  labels:
+    app: worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      containers:
+        - name: worker
+          image: qd-data-platform:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.worker"]
+          envFrom:
+            - configMapRef:
+                name: app-config
+            - secretRef:
+                name: app-secret
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+            - name: PYTHONUTF8
+              value: "1"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 192Mi
+            limits:
+              memory: 384Mi
