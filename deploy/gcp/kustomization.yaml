@@ -1,0 +1,17 @@
+# GCP 正式環境 overlay：沿用 k8s/ 的所有 manifest（由 ../../k8s 引用），只把映像換成 Artifact Registry 路徑。
+#
+# 使用前把 <REGION>、<PROJECT_ID>、<REPO> 換成實際值（見 k8s/gcp/README.md），
+# 再 apply：kubectl apply -k deploy/gcp
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../k8s
+
+images:
+  - name: qd-data-platform
+    newName: <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO>/data-platform
+    newTag: "<GIT_SHA>"
+  - name: qd-frontend
+    newName: <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO>/frontend
+    newTag: "<GIT_SHA>"

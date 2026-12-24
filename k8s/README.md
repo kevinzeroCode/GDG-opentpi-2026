@@ -71,3 +71,7 @@ kubectl apply -f k8s/60-frontend.yaml
 驗證：`curl http://127.0.0.1:18080/`（k3d 的負載平衡器）應回 200，`/api/etl/status/chips` 應回 JSON。
 
 注意：`k8s/frontend/default.conf` 是由 `nginx.conf` 產生的副本。之後若修改 `nginx.conf`，需重新產生並更新 ConfigMap。
+
+## GCP 正式環境
+
+見 `deploy/gcp/README.md`（VM、k3s 安裝、映像推送、資料搬移與切換注意事項）。
