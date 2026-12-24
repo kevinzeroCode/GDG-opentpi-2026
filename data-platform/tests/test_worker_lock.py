@@ -131,3 +131,38 @@ async def test_renew_loop_survives_redis_error(fake_redis, monkeypatch):
 
 async def test_renew_interval_is_one_third_of_ttl():
     assert worker.RENEW_INTERVAL_SECONDS == locks.LOCK_TTL_SECONDS // 3
+
+
+async def test_run_job_cancels_etl_when_lock_lost(fake_redis, monkeypatch):
+    """鎖遺失時，_run_job 必須取消正在執行的 ETL，並回傳 False。"""
+    import asyncio as _asyncio
+
+    worker = __import__("app.worker", fromlist=["_run_job"])
+    started, cancelled = _asyncio.Event(), []
+
+    async def long_etl(manual=True):
+        started.set()
+        try:
+            await _asyncio.sleep(30)
+        except _asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setitem(worker.RUNNERS, "stock", long_etl)
+
+    # 預設間隔在函式定義時已綁定，因此改為包裝 _renew_loop 並傳入短間隔
+    original_renew = worker._renew_loop
+    monkeypatch.setattr(
+        worker, "_renew_loop",
+        lambda job, token, lost=None: original_renew(job, token, interval=0.01, lost=lost),
+    )
+
+    async def lost_renew(job, tok, ttl=locks.LOCK_TTL_SECONDS):
+        return False  # 模擬鎖已被別人拿走
+
+    monkeypatch.setattr(worker, "renew_job_lock", lost_renew)
+
+    result = await _asyncio.wait_for(worker._run_job("stock", manual=True), timeout=5)
+    assert result is False
+    assert started.is_set()
+    assert cancelled == [True]

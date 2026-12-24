@@ -89,3 +89,14 @@ async def fetch(dataset: str, ticker: str, start_date: str) -> list[dict]:
         return await _request_finmind(r, key, _digirunner_finmind_url(), params)
 
     return await _request_finmind(r, key, settings.finmind_url, params)
+
+
+async def fetch_trading_dates(start: date) -> list[str]:
+    """取得 FinMind 的交易日曆（TaiwanStockTradingDate），回傳 YYYY-MM-DD 字串清單。"""
+    r = await get_redis()
+    params: dict = {"dataset": "TaiwanStockTradingDate", "start_date": start.isoformat()}
+    if settings.finmind_token:
+        params["token"] = settings.finmind_token
+    rows = await _request_finmind(r, _quota_key(), settings.finmind_url, params)
+    return [row["date"] for row in rows if row.get("date")]
+

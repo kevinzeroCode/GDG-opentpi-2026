@@ -80,39 +80,61 @@ async def _renew_loop(
     token: str,
     interval: float = RENEW_INTERVAL_SECONDS,
     ttl: int = LOCK_TTL_SECONDS,
+    lost: asyncio.Event | None = None,
 ) -> None:
     """ETL 執行期間定期延長鎖的 TTL，避免長時間執行時鎖過期而被別的 worker 拿走。
 
-    - 鎖已不屬於此 token：記錄 error 並結束迴圈。ETL 本身不會被中斷（中途取消可能留下不完整資料），
-      需由人工確認是否有重複執行。
+    - 鎖已不屬於此 token：記錄 error，設定 lost 事件，結束迴圈。由 _run_job 取消 ETL，
+      避免與其他取得鎖的 worker 同時執行同一 job。
     - Redis 暫時失敗：記錄 warning，等下一輪再試。
     """
     while True:
         await asyncio.sleep(interval)
         try:
             if not await renew_job_lock(job, token, ttl=ttl):
-                logger.error("ETL %s 鎖已遺失（不再屬於本次執行），停止續期", job)
+                logger.error("ETL %s 鎖已遺失（不再屬於本次執行），停止續期並中止 ETL", job)
+                if lost is not None:
+                    lost.set()
                 return
         except Exception:
             logger.warning("ETL %s 續期失敗（Redis 錯誤），下一輪重試", job, exc_info=True)
 
 
 async def _run_job(job: str, manual: bool) -> bool:
-    """取得鎖後執行指定 ETL。取不到鎖回傳 False（略過）。"""
+    """取得鎖後執行指定 ETL。取不到鎖回傳 False（略過）。
+
+    執行期間若鎖遺失，會取消 ETL 並回傳 False。ETL 寫入皆為冪等 upsert，且下次執行會從資料庫
+    最後日期續跑，因此中途取消不會造成重複或缺漏。
+    """
     token = await acquire_job_lock(job)
     if token is None:
         logger.warning("ETL %s 已在執行中（鎖被占用），本次略過 manual=%s", job, manual)
         return False
-    renew_task = asyncio.create_task(_renew_loop(job, token))
+
+    lost = asyncio.Event()
+    renew_task = asyncio.create_task(_renew_loop(job, token, lost=lost))
+    lost_waiter = asyncio.create_task(lost.wait())
+    etl_task = asyncio.create_task(RUNNERS[job](manual=manual))
     try:
         logger.info("ETL %s 開始 manual=%s", job, manual)
-        await RUNNERS[job](manual=manual)
-        logger.info("ETL %s 結束", job)
-        return True
-    finally:
-        renew_task.cancel()
+        done, _ = await asyncio.wait({etl_task, lost_waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if etl_task in done:
+            etl_task.result()  # 若 ETL 失敗，在這裡拋出，交由上層處理
+            logger.info("ETL %s 結束", job)
+            return True
+
+        etl_task.cancel()
         with suppress(asyncio.CancelledError):
-            await renew_task
+            await etl_task
+        logger.error("ETL %s 因鎖遺失而中止；下次執行會從資料庫最後日期續跑", job)
+        return False
+    finally:
+        for t in (etl_task, lost_waiter, renew_task):
+            if not t.done():
+                t.cancel()
+        for t in (etl_task, lost_waiter, renew_task):
+            with suppress(asyncio.CancelledError, Exception):
+                await t
         try:
             await release_job_lock(job, token)
         except Exception:

@@ -111,3 +111,40 @@ async def test_run_etl_market_event_counts_and_skips(monkeypatch):
     trade_day = datetime.fromisoformat(payload["trade_date"])
     assert trade_day.weekday() < 5
     assert key == f"market.session.closed:{payload['trade_date']}"
+
+
+from datetime import datetime as _dt
+from zoneinfo import ZoneInfo as _ZI
+
+from app.services import etl_service as _es
+
+_TPE = _ZI("Asia/Taipei")
+
+
+async def test_trade_date_uses_calendar_on_holiday(monkeypatch):
+    # 週三是國定假日：日曆中沒有今天，應回到前一個交易日（週二）
+    async def fake_dates(start):
+        return ["2026-12-21", "2026-12-22", "2026-12-23"]  # 不含 12-24 週四（假設為假日）
+
+    monkeypatch.setattr(_es, "fetch_trading_dates", fake_dates)
+    now = _dt(2026, 12, 24, 18, 0, tzinfo=_TPE)
+    assert await _es._resolve_trade_date(now) == _es.date(2026, 12, 23)
+
+
+async def test_trade_date_is_today_when_trading_day(monkeypatch):
+    async def fake_dates(start):
+        return ["2026-12-23", "2026-12-24"]
+
+    monkeypatch.setattr(_es, "fetch_trading_dates", fake_dates)
+    now = _dt(2026, 12, 24, 18, 0, tzinfo=_TPE)
+    assert await _es._resolve_trade_date(now) == _es.date(2026, 12, 24)
+
+
+async def test_trade_date_falls_back_to_weekend_rule_on_error(monkeypatch):
+    async def boom(start):
+        raise RuntimeError("FinMind down")
+
+    monkeypatch.setattr(_es, "fetch_trading_dates", boom)
+    # 2026-12-26 為週六，近似規則回推到週五
+    now = _dt(2026, 12, 26, 18, 0, tzinfo=_TPE)
+    assert await _es._resolve_trade_date(now) == _es.date(2026, 12, 25)
