@@ -1,6 +1,6 @@
 # QuantDashboard — Kubernetes manifests
 
-目前範圍：namespace、PostgreSQL、Redis、api（data-platform）、worker。frontend 尚未加入。
+目前範圍：namespace、PostgreSQL、Redis、api（data-platform）、worker、frontend（nginx + Ingress）。
 這些 manifest 目標是本機 k3d（k3s）練習叢集，與 `data-platform/docker-compose.yml` 並存，不取代 compose 部署。
 
 ## 部署順序
@@ -53,3 +53,21 @@ kubectl -n qd get pods,svc,pvc
 - worker 的 ETL 由 Redis 鎖保護，多副本也不會同時執行同一 job。
 - 映像的 CMD 含 `--reload`，k8s 的 Deployment 已明確覆寫為不含 reload 的指令。
 - 清除測試環境：`kubectl delete namespace qd`（會連同 PVC 一併刪除，資料不保留）。
+
+## frontend（前端 + Ingress）
+
+```bash
+# 1. nginx 設定（由 nginx.conf 產生，只改 resolver 與 upstream 位址）
+kubectl -n qd create configmap frontend-nginx --from-file=default.conf=k8s/frontend/default.conf
+
+# 2. 映像：使用已追蹤的 .env.production 建置（不會打包 .env 內的私有變數）
+docker build -t qd-frontend:dev .
+k3d image import -c qd qd-frontend:dev
+
+# 3. 部署
+kubectl apply -f k8s/60-frontend.yaml
+```
+
+驗證：`curl http://127.0.0.1:18080/`（k3d 的負載平衡器）應回 200，`/api/etl/status/chips` 應回 JSON。
+
+注意：`k8s/frontend/default.conf` 是由 `nginx.conf` 產生的副本。之後若修改 `nginx.conf`，需重新產生並更新 ConfigMap。
