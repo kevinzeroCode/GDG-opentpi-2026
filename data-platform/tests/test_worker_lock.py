@@ -5,6 +5,7 @@
 """
 
 import asyncio
+from contextlib import suppress
 from unittest.mock import patch
 
 import fakeredis
@@ -123,8 +124,13 @@ async def test_renew_loop_survives_redis_error(fake_redis, monkeypatch):
 
     monkeypatch.setattr(worker, "renew_job_lock", flaky)
     task = asyncio.create_task(worker._renew_loop("stock", token, interval=0.01, ttl=3600))
-    await asyncio.sleep(0.1)
+    # 輪詢等待條件成立，而不是固定 sleep，避免在慢速機器上不穩定
+    deadline = asyncio.get_running_loop().time() + 2.0
+    while attempts["n"] < 2 and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.01)
     task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
     # 第一次失敗後仍會繼續嘗試
     assert attempts["n"] >= 2
 
