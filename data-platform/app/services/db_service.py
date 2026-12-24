@@ -467,3 +467,20 @@ async def save_candles_to_db(ticker: str, candles: list[dict]) -> None:
         """,
         records,
     )
+
+
+async def insert_count(pool, table: str, columns: list[str], pg_types: list[str],
+                       rows: list[tuple], conflict: str) -> int:
+    """以 unnest 批次寫入，回傳真正寫入（新增或實際更新）的列數。
+
+    ON CONFLICT 跳過或 WHERE 條件不成立的列不會被計入，RETURNING 只回傳寫入的列。
+    """
+    if not rows:
+        return 0
+    arrays = [list(col) for col in zip(*rows)]
+    placeholders = ", ".join(f"${i + 1}::{t}[]" for i, t in enumerate(pg_types))
+    sql = (
+        f"INSERT INTO {table} ({', '.join(columns)}) "
+        f"SELECT * FROM unnest({placeholders}) {conflict} RETURNING 1"
+    )
+    return len(await pool.fetch(sql, *arrays))

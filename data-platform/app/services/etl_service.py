@@ -8,7 +8,7 @@ import asyncpg
 from zoneinfo import ZoneInfo
 from app.services.db_service import get_pool, save_etl_run, get_last_etl_run
 from app.services.events import publish_event
-from app.services.finmind_client import QuotaExceededError
+from app.services.finmind_client import QuotaExceededError, fetch_trading_dates
 
 logger = logging.getLogger(__name__)
 TAIPEI_TZ = ZoneInfo("Asia/Taipei")
@@ -40,6 +40,23 @@ def _last_trading_day(now: datetime) -> date:
     if day.weekday() == 6:  # 週日
         return day - timedelta(days=2)
     return day
+
+
+async def _resolve_trade_date(now: datetime) -> date:
+    """優先以 FinMind 交易日曆取得「今天（含）以前最近的交易日」，會正確處理國定假日與補班。
+
+    交易日曆取不到時，退回 _last_trading_day 的週末近似，並記錄 warning。
+    """
+    today = now.astimezone(TAIPEI_TZ).date()
+    try:
+        dates = [date.fromisoformat(d) for d in await fetch_trading_dates(today - timedelta(days=14))]
+        past = [d for d in dates if d <= today]
+        if not past:
+            raise ValueError("交易日曆沒有今天以前的資料")
+        return max(past)
+    except Exception as e:
+        logger.warning("交易日曆取得失敗，改用週末回推近似：%s", e)
+        return _last_trading_day(now)
 
 
 async def _get_last_date(pool: asyncpg.Pool, ticker: str) -> str:
@@ -215,7 +232,7 @@ async def run_etl(manual: bool = False) -> dict:
         logger.warning("FinMind 配額中斷，不發布 %s", MARKET_CLOSED_EVENT)
     else:
         try:
-            trade_date = _last_trading_day(datetime.now(TAIPEI_TZ)).isoformat()
+            trade_date = (await _resolve_trade_date(datetime.now(TAIPEI_TZ))).isoformat()
             await publish_event(
                 MARKET_CLOSED_EVENT,
                 MARKET_CLOSED_EVENT,
