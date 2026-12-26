@@ -12,7 +12,7 @@ import ChipsChart from './components/Dashboard/ChipsChart';
 import { Send, Bot, User, TrendingUp, BarChart3, Activity, Clock, Loader2, RefreshCw, Download, Star, X, Bell, Plus, Trash2, LogIn, LogOut, Shield, Users } from 'lucide-react';
 import Chart from 'react-apexcharts';
 import { getWatchlist, addToWatchlist, removeFromWatchlist, isInWatchlist, updateShares, updateAvgCost, syncWatchlistFromPlatform } from './utils/watchlist';
-import { saveAnalysis, addWatchlistItem, removeWatchlistItem, getWatchlistFromFirestore } from './utils/firestore';
+import { saveAnalysis } from './utils/firestore';
 import { getHistory } from './utils/history';
 import { getAlerts, saveAlert, removeAlert, checkAlerts, markAlertFired, resetAlert } from './utils/alerts';
 import { getAlertEmail, setAlertEmail, sendAlertEmail } from './utils/emailAlert';
@@ -28,7 +28,7 @@ function App() {
     { role: 'bot', content: '您好！我是您的量化分析助手。請輸入台股代碼（如：2330），我將為您解析即時數據。' }
   ]);
   const { fetchStockAnalysis, analysisResult, loading, error, lastTicker, retry, clearHistory } = useDifyAPI();
-  const { user, isLoggedIn, appToken, dgrToken, register, login, logout, authLoading, authError } = useAuth();
+  const { user, isLoggedIn, register, login, logout, authLoading, authError } = useAuth();
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [authTab, setAuthTab] = useState('login'); // 'login' | 'register'
   const [loginForm, setLoginForm] = useState({ email: '', password: '' });
@@ -45,10 +45,8 @@ function App() {
   const toggleWatchlist = (ticker) => {
     if (isInWatchlist(ticker)) {
       removeFromWatchlist(ticker);
-      if (user) removeWatchlistItem(user.user_id, ticker);
     } else {
       addToWatchlist(ticker);
-      if (user) addWatchlistItem(user.user_id, ticker);
     }
     watchlistTick((n) => n + 1);
   };
@@ -56,7 +54,7 @@ function App() {
   const batchQuery = async () => {
     for (const item of watchlist) {
       setMessages(prev => [...prev, { role: 'user', content: item.ticker }]);
-      await fetchStockAnalysis(item.ticker, appToken);
+      await fetchStockAnalysis(item.ticker);
     }
   };
 
@@ -109,7 +107,7 @@ function App() {
     setMessages(prev => [...prev, { role: 'user', content: userQuery }]);
     setInput('');
 
-    await fetchStockAnalysis(resolveToTicker(userQuery), appToken);
+    await fetchStockAnalysis(resolveToTicker(userQuery));
   };
 
   useEffect(() => {
@@ -161,14 +159,13 @@ function App() {
     }
   }, []);
 
-  // 登入後從 Firestore 同步自選股到 localStorage
+  // 登入後從後端載入該使用者的自選股（持股數與成本仍在 localStorage）
   useEffect(() => {
     if (!user) return;
-    getWatchlistFromFirestore(user.user_id).then((tickers) => {
-      tickers.forEach((t) => addToWatchlist(t));
-      watchlistTick((n) => n + 1);
+    syncWatchlistFromPlatform().then((changed) => {
+      if (changed) watchlistTick((n) => n + 1);
     });
-  }, [user]);
+  }, [user?.user_id]);
 
   const handleAddAlert = (ticker, indicator, operator, value) => {
     if (!ticker) return;
