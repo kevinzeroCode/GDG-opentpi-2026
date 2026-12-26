@@ -4,7 +4,7 @@ import threading
 from datetime import datetime, timezone, timedelta
 from typing import Any
 import asyncpg
-from app.services.db_service import get_pool
+from app.services.db_service import get_pool, save_etl_run, get_last_etl_run
 from app.services.finmind_client import QuotaExceededError
 
 logger = logging.getLogger(__name__)
@@ -126,7 +126,7 @@ async def run_chips_etl(manual: bool = False) -> dict:
             "errors": [],
         }
 
-    print(f"🔄 籌碼 ETL 開始 ({trigger}) — {started}")
+    print(f"[RUN] 籌碼 ETL 開始 ({trigger}) — {started}")
 
     pool = await get_pool()
     tickers = await _get_tickers_to_sync(pool)
@@ -142,7 +142,7 @@ async def run_chips_etl(manual: bool = False) -> dict:
                 rows = await _fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", ticker, start_date)
                 inserted = await _insert_institutional_rows(pool, rows)
                 total_rows += inserted
-                print(f"  ✅ {ticker} 三大法人：新增 {inserted} 筆")
+                print(f"  [OK] {ticker} 三大法人：新增 {inserted} 筆")
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
@@ -151,7 +151,7 @@ async def run_chips_etl(manual: bool = False) -> dict:
         except Exception as e:
             msg = f"{ticker} 三大法人: {e}"
             errors.append(msg)
-            print(f"  ❌ {msg}")
+            print(f"  [ERR] {msg}")
 
         await asyncio.sleep(0.3)
 
@@ -162,7 +162,7 @@ async def run_chips_etl(manual: bool = False) -> dict:
                 rows = await _fetch_finmind("TaiwanStockMarginPurchaseShortSale", ticker, start_date)
                 inserted = await _insert_margin_rows(pool, rows)
                 total_rows += inserted
-                print(f"  ✅ {ticker} 融資融券：新增 {inserted} 筆")
+                print(f"  [OK] {ticker} 融資融券：新增 {inserted} 筆")
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
@@ -171,7 +171,7 @@ async def run_chips_etl(manual: bool = False) -> dict:
         except Exception as e:
             msg = f"{ticker} 融資融券: {e}"
             errors.append(msg)
-            print(f"  ❌ {msg}")
+            print(f"  [ERR] {msg}")
 
         await asyncio.sleep(0.3)
 
@@ -188,12 +188,32 @@ async def run_chips_etl(manual: bool = False) -> dict:
             "errors": errors,
         }
 
-    print(f"✅ 籌碼 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
+    try:
+        await save_etl_run(
+            datetime.fromisoformat(started),
+            datetime.fromisoformat(finished),
+            trigger,
+            status,
+            total_rows,
+            errors,
+            tickers,
+            job="chips",
+        )
+    except Exception:
+        logger.exception("Failed to persist chips ETL run to DB")
+
+    print(f"[OK] 籌碼 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
     return _last_run
 
 
 async def get_last_run_status() -> dict:
-    return _last_run
+    """回傳籌碼 ETL 最後一筆紀錄（只讀資料庫）。"""
+    try:
+        db_run = await get_last_etl_run("chips")
+    except Exception:
+        logger.exception("Failed to fetch last chips ETL run from DB")
+        return {"status": "unknown"}
+    return db_run or {"status": "none"}
 
 
 async def fetch_and_save_institutional_on_demand(ticker: str, days: int = 60) -> None:

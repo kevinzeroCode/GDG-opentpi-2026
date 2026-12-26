@@ -29,3 +29,8 @@ jobs:
             # 數據中台：程式碼透過 volume 掛載，直接重啟即可
             cd ~/app/data-platform
             docker compose restart data-platform
+            # ETL worker：排程與 etl.requested 事件消費者。未啟動時 ETL 會停擺，
+            # 因此每次部署都要確認它已建立並重新載入程式碼。
+            docker compose up -d worker
+            docker compose restart worker
+            docker compose ps worker

@@ -1,0 +1,102 @@
+# PostgreSQL 16：單一副本、持久化儲存。
+#
+# 前置作業：密碼不放在這個檔案裡，請先建立 Secret（見 k8s/README.md）：
+#   kubectl -n qd create secret generic postgres-secret --from-literal=POSTGRES_PASSWORD='<你的密碼>'
+#
+# 注意：單一副本 + ReadWriteOnce 儲存，所以 strategy 用 Recreate，
+# 避免滾動更新時新舊兩個 Pod 同時掛載同一個資料目錄。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: qd
+  labels:
+    app: postgres
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: qd
+  labels:
+    app: postgres
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - name: pg
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: stockdb
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+            # 指向子目錄：掛載點根目錄會有 lost+found，初始化會失敗
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          # 就緒探測：資料庫可接受連線後才把 Pod 放進 Service
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U postgres -d stockdb"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          # 存活探測：卡死時讓 kubelet 重啟容器
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U postgres -d stockdb"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: qd
+  labels:
+    app: postgres
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres
+  ports:
+    - name: pg
+      port: 5432
+      targetPort: pg

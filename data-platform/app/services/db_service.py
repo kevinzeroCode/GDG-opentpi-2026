@@ -298,26 +298,32 @@ async def ensure_etl_runs_table():
                 status VARCHAR(20),
                 total_rows INTEGER DEFAULT 0,
                 errors JSONB DEFAULT '[]',
-                tickers JSONB DEFAULT '[]'
+                tickers JSONB DEFAULT '[]',
+                job VARCHAR(20) NOT NULL DEFAULT 'stock'
             )
         """)
+        # 舊資料表沒有 job 欄位時補上（既有紀錄視為股價 ETL）
+        await conn.execute(
+            "ALTER TABLE etl_runs ADD COLUMN IF NOT EXISTS job VARCHAR(20) NOT NULL DEFAULT 'stock'"
+        )
 
 
-async def save_etl_run(started_at, finished_at, trigger: str, status: str, total_rows: int, errors: list, tickers: list):
+async def save_etl_run(started_at, finished_at, trigger: str, status: str, total_rows: int, errors: list, tickers: list, job: str = "stock"):
     pool = await get_pool()
     import json
     async with pool.acquire() as conn:
         await conn.execute("""
-            INSERT INTO etl_runs (started_at, finished_at, trigger, status, total_rows, errors, tickers)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb)
-        """, started_at, finished_at, trigger, status, total_rows, json.dumps(errors), json.dumps(tickers))
+            INSERT INTO etl_runs (started_at, finished_at, trigger, status, total_rows, errors, tickers, job)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8)
+        """, started_at, finished_at, trigger, status, total_rows, json.dumps(errors), json.dumps(tickers), job)
 
 
-async def get_last_etl_run() -> dict | None:
+async def get_last_etl_run(job: str = "stock") -> dict | None:
     pool = await get_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT * FROM etl_runs ORDER BY id DESC LIMIT 1"
+            "SELECT * FROM etl_runs WHERE job = $1 ORDER BY id DESC LIMIT 1",
+            job,
         )
         if not row:
             return None

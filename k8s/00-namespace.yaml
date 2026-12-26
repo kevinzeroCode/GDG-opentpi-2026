@@ -1,0 +1,7 @@
+# QuantDashboard 的 Kubernetes namespace。所有資源都建在這裡，方便整批刪除。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: qd
+  labels:
+    app.kubernetes.io/part-of: quantdashboard

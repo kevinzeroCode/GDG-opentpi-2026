@@ -4,7 +4,7 @@ import threading
 from datetime import datetime, timezone, timedelta
 from typing import Any
 import asyncpg
-from app.services.db_service import get_pool
+from app.services.db_service import get_pool, save_etl_run, get_last_etl_run
 from app.services.finmind_client import QuotaExceededError
 
 logger = logging.getLogger(__name__)
@@ -125,7 +125,7 @@ async def run_financial_etl(manual: bool = False) -> dict:
             "errors": [],
         }
 
-    print(f"🔄 財務 ETL 開始 ({trigger}) — {started}")
+    print(f"[RUN] 財務 ETL 開始 ({trigger}) — {started}")
 
     pool = await get_pool()
     tickers = await _get_tickers_to_sync(pool)
@@ -141,7 +141,7 @@ async def run_financial_etl(manual: bool = False) -> dict:
                 rows = await _fetch_finmind("TaiwanStockFinancialStatements", ticker, start_date)
                 inserted = await _insert_stmt_rows(pool, rows)
                 total_rows += inserted
-                print(f"  ✅ {ticker} 財務報表：新增 {inserted} 筆")
+                print(f"  [OK] {ticker} 財務報表：新增 {inserted} 筆")
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
@@ -150,7 +150,7 @@ async def run_financial_etl(manual: bool = False) -> dict:
         except Exception as e:
             msg = f"{ticker} 財務報表: {e}"
             errors.append(msg)
-            print(f"  ❌ {msg}")
+            print(f"  [ERR] {msg}")
 
         await asyncio.sleep(0.3)
 
@@ -161,7 +161,7 @@ async def run_financial_etl(manual: bool = False) -> dict:
                 rows = await _fetch_finmind("TaiwanStockMonthRevenue", ticker, start_date)
                 inserted = await _insert_revenue_rows(pool, rows)
                 total_rows += inserted
-                print(f"  ✅ {ticker} 月營收：新增 {inserted} 筆")
+                print(f"  [OK] {ticker} 月營收：新增 {inserted} 筆")
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
@@ -170,7 +170,7 @@ async def run_financial_etl(manual: bool = False) -> dict:
         except Exception as e:
             msg = f"{ticker} 月營收: {e}"
             errors.append(msg)
-            print(f"  ❌ {msg}")
+            print(f"  [ERR] {msg}")
 
         await asyncio.sleep(0.3)
 
@@ -187,9 +187,29 @@ async def run_financial_etl(manual: bool = False) -> dict:
             "errors": errors,
         }
 
-    print(f"✅ 財務 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
+    try:
+        await save_etl_run(
+            datetime.fromisoformat(started),
+            datetime.fromisoformat(finished),
+            trigger,
+            status,
+            total_rows,
+            errors,
+            tickers,
+            job="financial",
+        )
+    except Exception:
+        logger.exception("Failed to persist financial ETL run to DB")
+
+    print(f"[OK] 財務 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
     return _last_run
 
 
 async def get_last_run_status() -> dict:
-    return _last_run
+    """回傳財務 ETL 最後一筆紀錄（只讀資料庫）。"""
+    try:
+        db_run = await get_last_etl_run("financial")
+    except Exception:
+        logger.exception("Failed to fetch last financial ETL run from DB")
+        return {"status": "unknown"}
+    return db_run or {"status": "none"}
