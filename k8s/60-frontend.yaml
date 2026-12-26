@@ -1,0 +1,95 @@
+# 前端（Vite 建置後由 nginx 提供），同時負責把 /api/ 代理到 data-platform。
+#
+# 前置作業：先建立 nginx 設定的 ConfigMap（內容來自 k8s/frontend/default.conf）：
+#   kubectl -n qd create configmap frontend-nginx --from-file=default.conf=k8s/frontend/default.conf
+#
+# 映像需在本機建置並匯入 k3d（見 k8s/README.md）。前端的 VITE_* 是建置時寫入 JS 的公開設定，
+# 不含金鑰；建置使用的是已追蹤的 .env.production。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: qd
+  labels:
+    app: frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      containers:
+        - name: frontend
+          image: qd-frontend:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: frontend-nginx
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: qd
+  labels:
+    app: frontend
+spec:
+  type: ClusterIP
+  selector:
+    app: frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# 經 k3d 的負載平衡器（本機 18080）進入前端。Traefik 是 k3s 內建的 Ingress 控制器。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: frontend
+  namespace: qd
+  labels:
+    app: frontend
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80

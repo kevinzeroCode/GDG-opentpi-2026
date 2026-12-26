@@ -1,0 +1,30 @@
+# 一次套用所有應用層 manifest：kubectl apply -k k8s
+#
+# 不包含：機密（postgres-secret、app-secret 需先手動建立，見 k8s/README.md）。
+# 映像：本機練習用 qd-*:dev；部署到 GCP 時改用 images 區塊的 Artifact Registry 路徑（見 k8s/gcp/README.md）。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - 00-namespace.yaml
+  - 10-postgres.yaml
+  - 20-redis.yaml
+  - 30-app-config.yaml
+  - 40-data-platform.yaml
+  - 50-worker.yaml
+  - 60-frontend.yaml
+
+configMapGenerator:
+  - name: frontend-nginx
+    files:
+      - default.conf=frontend/default.conf
+    options:
+      disableNameSuffixHash: true
+
+images:
+  - name: qd-data-platform
+    newName: qd-data-platform
+    newTag: dev
+  - name: qd-frontend
+    newName: qd-frontend
+    newTag: dev
