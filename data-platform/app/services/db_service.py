@@ -62,42 +62,8 @@ async def ensure_stock_history_table() -> None:
     )
 
 
-async def get_watchlist() -> list[dict]:
-    try:
-        pool = await get_pool()
-        rows = await pool.fetch(
-            "SELECT ticker, name FROM watchlist ORDER BY created_at DESC"
-        )
-        return [dict(r) for r in rows]
-    except Exception:
-        logger.exception("Failed to get watchlist")
-        raise
-
-
-async def add_to_watchlist(ticker: str, name: str | None = None) -> None:
-    try:
-        pool = await get_pool()
-        await pool.execute(
-            """
-            INSERT INTO watchlist (ticker, name, created_at)
-            VALUES ($1, $2, NOW())
-            ON CONFLICT (ticker) DO NOTHING
-            """,
-            ticker,
-            name,
-        )
-    except Exception:
-        logger.exception("Failed to add %s to watchlist", ticker)
-        raise
-
-
-async def remove_from_watchlist(ticker: str) -> None:
-    try:
-        pool = await get_pool()
-        await pool.execute("DELETE FROM watchlist WHERE ticker = $1", ticker)
-    except Exception:
-        logger.exception("Failed to remove %s from watchlist", ticker)
-        raise
+# 匿名的 get_watchlist／add_to_watchlist／remove_from_watchlist 已移除（#13）：
+# 它們讀寫的是所有人共用的資料列（user_id 為 NULL）。一律改用下方的 *_for_user。
 
 
 async def ensure_watchlist_table() -> None:
@@ -127,6 +93,65 @@ async def create_users_table():
                 created_at TIMESTAMPTZ DEFAULT NOW()
             )
         """)
+        # Firebase 身分（E1）：以 firebase_uid 對應內部 id；Firebase 使用者沒有
+        # 帳號與密碼，所以 username、password_hash 改為可 NULL。皆可重複執行。
+        await conn.execute("""
+            ALTER TABLE app_users ADD COLUMN IF NOT EXISTS firebase_uid TEXT UNIQUE;
+            ALTER TABLE app_users ALTER COLUMN username DROP NOT NULL;
+            ALTER TABLE app_users ALTER COLUMN password_hash DROP NOT NULL;
+            ALTER TABLE app_users ALTER COLUMN email DROP NOT NULL;
+        """)
+
+
+class EmailConflictError(Exception):
+    """Email 已被另一個帳號使用，且無法安全地連結。"""
+
+
+async def get_or_create_user_by_firebase_uid(
+    uid: str, email: str | None, email_verified: bool = False
+) -> dict:
+    """以 Firebase uid 取得內部使用者，沒有就建立。回傳 {"id", "email", "firebase_uid"}。
+
+    若同 Email 的舊帳密帳號存在（firebase_uid 為 NULL）：
+    - Firebase 已驗證該 Email → 連結到這個舊帳號（保留它的自選股）
+    - 未驗證 → 拋出 EmailConflictError，避免有人用別人的 Email 註冊 Firebase 來接管舊帳號
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT id, email, firebase_uid FROM app_users WHERE firebase_uid=$1",
+                uid,
+            )
+            if row:
+                return dict(row)
+
+            if email:
+                legacy = await conn.fetchrow(
+                    "SELECT id, firebase_uid FROM app_users WHERE email=$1 FOR UPDATE",
+                    email,
+                )
+                if legacy:
+                    if legacy["firebase_uid"] is None and email_verified:
+                        row = await conn.fetchrow(
+                            "UPDATE app_users SET firebase_uid=$1 WHERE id=$2 "
+                            "RETURNING id, email, firebase_uid",
+                            uid, legacy["id"],
+                        )
+                        return dict(row)
+                    raise EmailConflictError(email)
+
+            # 同一 uid 的兩個請求同時進來時，後到的會撞 firebase_uid 唯一鍵，
+            # 由 ON CONFLICT 回傳先建立的那一筆，確保只有一筆。
+            row = await conn.fetchrow(
+                """
+                INSERT INTO app_users (email, firebase_uid) VALUES ($1, $2)
+                ON CONFLICT (firebase_uid) DO UPDATE SET firebase_uid = EXCLUDED.firebase_uid
+                RETURNING id, email, firebase_uid
+                """,
+                email, uid,
+            )
+            return dict(row)
 
 
 async def create_user(username: str, email: str, password_hash: str) -> dict:
@@ -230,6 +255,33 @@ async def ensure_user_watchlist_schema():
                 END IF;
             END $$;
         """)
+        # 舊表以 ticker 為主鍵：同一檔股票只能存在一列，兩個使用者收藏同一檔會撞主鍵。
+        # 改用流水號 id 當主鍵，唯一性交給 (user_id, ticker)。皆可重複執行。
+        async with conn.transaction():
+            await conn.execute("""
+                DO $$
+                DECLARE pk_name TEXT;
+                BEGIN
+                    SELECT c.conname INTO pk_name
+                    FROM pg_constraint c
+                    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+                    WHERE c.conrelid = 'watchlist'::regclass AND c.contype = 'p' AND a.attname = 'ticker';
+                    IF pk_name IS NOT NULL THEN
+                        EXECUTE format('ALTER TABLE watchlist DROP CONSTRAINT %I', pk_name);
+                    END IF;
+                END $$;
+            """)
+            await conn.execute("ALTER TABLE watchlist ADD COLUMN IF NOT EXISTS id BIGSERIAL")
+            await conn.execute("""
+                DO $$ BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conrelid = 'watchlist'::regclass AND contype = 'p'
+                    ) THEN
+                        ALTER TABLE watchlist ADD PRIMARY KEY (id);
+                    END IF;
+                END $$;
+            """)
 
 
 # ── ETL run persistence ────────────────────────────────────────────────────
