@@ -62,42 +62,8 @@ async def ensure_stock_history_table() -> None:
     )
 
 
-async def get_watchlist() -> list[dict]:
-    try:
-        pool = await get_pool()
-        rows = await pool.fetch(
-            "SELECT ticker, name FROM watchlist ORDER BY created_at DESC"
-        )
-        return [dict(r) for r in rows]
-    except Exception:
-        logger.exception("Failed to get watchlist")
-        raise
-
-
-async def add_to_watchlist(ticker: str, name: str | None = None) -> None:
-    try:
-        pool = await get_pool()
-        await pool.execute(
-            """
-            INSERT INTO watchlist (ticker, name, created_at)
-            VALUES ($1, $2, NOW())
-            ON CONFLICT (ticker) DO NOTHING
-            """,
-            ticker,
-            name,
-        )
-    except Exception:
-        logger.exception("Failed to add %s to watchlist", ticker)
-        raise
-
-
-async def remove_from_watchlist(ticker: str) -> None:
-    try:
-        pool = await get_pool()
-        await pool.execute("DELETE FROM watchlist WHERE ticker = $1", ticker)
-    except Exception:
-        logger.exception("Failed to remove %s from watchlist", ticker)
-        raise
+# 匿名的 get_watchlist／add_to_watchlist／remove_from_watchlist 已移除（#13）：
+# 它們讀寫的是所有人共用的資料列（user_id 為 NULL）。一律改用下方的 *_for_user。
 
 
 async def ensure_watchlist_table() -> None:
@@ -289,6 +255,33 @@ async def ensure_user_watchlist_schema():
                 END IF;
             END $$;
         """)
+        # 舊表以 ticker 為主鍵：同一檔股票只能存在一列，兩個使用者收藏同一檔會撞主鍵。
+        # 改用流水號 id 當主鍵，唯一性交給 (user_id, ticker)。皆可重複執行。
+        async with conn.transaction():
+            await conn.execute("""
+                DO $$
+                DECLARE pk_name TEXT;
+                BEGIN
+                    SELECT c.conname INTO pk_name
+                    FROM pg_constraint c
+                    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+                    WHERE c.conrelid = 'watchlist'::regclass AND c.contype = 'p' AND a.attname = 'ticker';
+                    IF pk_name IS NOT NULL THEN
+                        EXECUTE format('ALTER TABLE watchlist DROP CONSTRAINT %I', pk_name);
+                    END IF;
+                END $$;
+            """)
+            await conn.execute("ALTER TABLE watchlist ADD COLUMN IF NOT EXISTS id BIGSERIAL")
+            await conn.execute("""
+                DO $$ BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conrelid = 'watchlist'::regclass AND contype = 'p'
+                    ) THEN
+                        ALTER TABLE watchlist ADD PRIMARY KEY (id);
+                    END IF;
+                END $$;
+            """)
 
 
 # ── ETL run persistence ────────────────────────────────────────────────────
