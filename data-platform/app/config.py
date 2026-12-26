@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     jwt_secret: str = ""  # 必須透過環境變數設定
     jwt_expire_minutes: int = 60  # 縮短為 60 分鐘（原 8 小時過長）
 
+    # Firebase Auth — 驗證前端送來的 Firebase ID token，只需要 project ID
+    firebase_project_id: str = ""
+
     @field_validator("jwt_secret")
     @classmethod
     def validate_jwt_secret(cls, v: str) -> str:
