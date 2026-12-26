@@ -77,7 +77,8 @@ const useAuth = () => {
 
   const isLoggedIn = !!user;
 
-  return { user, isLoggedIn, appToken: null, dgrToken: null, register, login, logout, authLoading, authError };
+  // 呼叫後端需要的 token 一律用 getAuthToken()（src/utils/authToken.js）取得
+  return { user, isLoggedIn, register, login, logout, authLoading, authError };
 };
 
 export default useAuth;
