@@ -1,23 +1,19 @@
+import { auth } from '../firebase';
+import { getAuthToken } from './authToken';
+
 const ANON_KEY = 'quant_watchlist';
 const API_BASE = () => import.meta.env.VITE_API_BASE_URL || '';
 
 // ── 取得目前使用者的 localStorage key ───────────────────────────
+// 登入時依 Firebase uid 分開存放；shares / avgCost 只存在本地（後端沒有這些欄位）
 const storageKey = () => {
-  try {
-    const user = JSON.parse(sessionStorage.getItem('auth_user') || 'null');
-    return user?.user_id ? `quant_watchlist_u${user.user_id}` : ANON_KEY;
-  } catch {
-    return ANON_KEY;
-  }
+  const uid = auth.currentUser?.uid;
+  return uid ? `quant_watchlist_u${uid}` : ANON_KEY;
 };
 
-const getAppToken = () => {
-  try { return sessionStorage.getItem('app_token') || null; } catch { return null; }
-};
-
-const authHeaders = () => {
-  const token = getAppToken();
+const authHeaders = async () => {
   const h = { 'Content-Type': 'application/json' };
+  const token = await getAuthToken();
   if (token) h['Authorization'] = `Bearer ${token}`;
   return h;
 };
@@ -30,19 +26,25 @@ const migrate = (raw) => {
   );
 };
 
-// ── 靜默後端同步（失敗不影響本地操作）────────────────────────────
-const syncAdd = (ticker) =>
-  fetch(`${API_BASE()}/api/watchlist`, {
-    method: 'POST',
-    headers: authHeaders(),
-    body: JSON.stringify({ ticker }),
-  }).catch(() => {});
+// ── 後端同步（僅登入時；失敗不影響本地操作）──────────────────────
+const syncToPlatform = async (method, path, body) => {
+  if (!auth.currentUser) return;
+  try {
+    const res = await fetch(`${API_BASE()}/api/watchlist${path}`, {
+      method,
+      headers: await authHeaders(),
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    if (!res.ok) console.warn(`watchlist ${method} failed: ${res.status}`);
+  } catch (e) {
+    console.warn(`watchlist ${method} failed:`, e);
+  }
+};
 
-const syncRemove = (ticker) =>
-  fetch(`${API_BASE()}/api/watchlist/${ticker}`, {
-    method: 'DELETE',
-    headers: authHeaders(),
-  }).catch(() => {});
+const syncAdd = (ticker) => syncToPlatform('POST', '', { ticker });
+const syncRemove = (ticker) => syncToPlatform('DELETE', `/${encodeURIComponent(ticker)}`);
+
+const saveLocal = (list) => localStorage.setItem(storageKey(), JSON.stringify(list));
 
 // ── 本地 localStorage 操作 ────────────────────────────────────────
 export const getWatchlist = () => {
@@ -59,14 +61,14 @@ export const addToWatchlist = (ticker) => {
   const list = getWatchlist();
   if (!list.some((item) => item.ticker === ticker)) {
     list.push({ ticker, shares: 0, avgCost: 0 });
-    localStorage.setItem(storageKey(), JSON.stringify(list));
+    saveLocal(list);
     syncAdd(ticker);
   }
 };
 
 export const removeFromWatchlist = (ticker) => {
   const list = getWatchlist().filter((item) => item.ticker !== ticker);
-  localStorage.setItem(storageKey(), JSON.stringify(list));
+  saveLocal(list);
   syncRemove(ticker);
 };
 
@@ -78,7 +80,7 @@ export const updateShares = (ticker, shares) => {
   const item = list.find((i) => i.ticker === ticker);
   if (item) {
     item.shares = Number(shares) || 0;
-    localStorage.setItem(storageKey(), JSON.stringify(list));
+    saveLocal(list);
   }
 };
 
@@ -87,33 +89,35 @@ export const updateAvgCost = (ticker, avgCost) => {
   const item = list.find((i) => i.ticker === ticker);
   if (item) {
     item.avgCost = Number(avgCost) || 0;
-    localStorage.setItem(storageKey(), JSON.stringify(list));
+    saveLocal(list);
   }
 };
 
-// ── 從後端同步個人自選股（合併模式：後端 ∪ 本地，避免 race condition）──
-// per-user key 已隔離，不會混入其他人的資料
-export const syncWatchlistFromPlatform = async (token) => {
+// ── 從後端載入個人自選股 ─────────────────────────────────────────
+// 登入後呼叫。後端是清單的來源：本地清單改成與後端一致，
+// 但保留本地已有的 shares / avgCost。未登入或後端不可用時不動本地資料。
+// 回傳是否有更新本地資料。
+export const syncWatchlistFromPlatform = async () => {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return false;
   try {
-    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-    const res = await fetch(`${API_BASE()}/api/watchlist`, { headers });
-    if (!res.ok) return;
-    const data = await res.json();
-    const remoteTickers = data.items.map((i) => i.ticker);
-
-    const local = getWatchlist();
-    const localTickers = new Set(local.map((i) => i.ticker));
-
-    // 把後端有、本地沒有的加進來（保留本地既有的 shares/avgCost）
-    let changed = false;
-    for (const t of remoteTickers) {
-      if (!localTickers.has(t)) {
-        local.push({ ticker: t, shares: 0, avgCost: 0 });
-        changed = true;
-      }
+    const res = await fetch(`${API_BASE()}/api/watchlist`, { headers: await authHeaders() });
+    if (!res.ok) {
+      console.warn(`watchlist GET failed: ${res.status}`);
+      return false;
     }
-    if (changed) localStorage.setItem(storageKey(), JSON.stringify(local));
-  } catch {
-    // 後端不可用時靜默忽略，本地資料仍正常運作
+    const data = await res.json();
+    const remoteTickers = (data.items || []).map((i) => i.ticker);
+    if (auth.currentUser?.uid !== uid) return false; // 請求期間已切換帳號
+
+    const localByTicker = new Map(getWatchlist().map((i) => [i.ticker, i]));
+    const next = remoteTickers.map(
+      (t) => localByTicker.get(t) || { ticker: t, shares: 0, avgCost: 0 }
+    );
+    saveLocal(next);
+    return true;
+  } catch (e) {
+    console.warn('watchlist GET failed:', e);
+    return false;
   }
 };
