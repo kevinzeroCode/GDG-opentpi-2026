@@ -4,7 +4,7 @@ import threading
 from datetime import datetime, timezone, timedelta
 from typing import Any
 import asyncpg
-from app.services.db_service import get_pool, save_etl_run, get_last_etl_run
+from app.services.db_service import get_pool, insert_count, save_etl_run, get_last_etl_run
 from app.services.finmind_client import QuotaExceededError
 
 logger = logging.getLogger(__name__)
@@ -63,15 +63,13 @@ async def _insert_stmt_rows(pool: asyncpg.Pool, rows: list[dict]) -> int:
         )
         for row in rows
     ]
-    await pool.executemany(
-        """
-        INSERT INTO stock_financial_statements (stock_id, date, type, value)
-        VALUES ($1, $2, $3, $4)
-        ON CONFLICT (stock_id, date, type) DO NOTHING
-        """,
+    return await insert_count(
+        pool, "stock_financial_statements",
+        ["stock_id", "date", "type", "value"],
+        ["text", "date", "text", "numeric"],
         values,
+        "ON CONFLICT (stock_id, date, type) DO NOTHING",
     )
-    return len(values)
 
 
 async def _insert_revenue_rows(pool: asyncpg.Pool, rows: list[dict]) -> int:
@@ -87,15 +85,13 @@ async def _insert_revenue_rows(pool: asyncpg.Pool, rows: list[dict]) -> int:
         )
         for row in rows
     ]
-    await pool.executemany(
-        """
-        INSERT INTO stock_month_revenue (stock_id, date, revenue, revenue_month, revenue_year)
-        VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (stock_id, date) DO NOTHING
-        """,
+    return await insert_count(
+        pool, "stock_month_revenue",
+        ["stock_id", "date", "revenue", "revenue_month", "revenue_year"],
+        ["text", "date", "bigint", "integer", "integer"],
         values,
+        "ON CONFLICT (stock_id, date) DO NOTHING",
     )
-    return len(values)
 
 
 async def _get_tickers_to_sync(pool: asyncpg.Pool) -> list[str]:
@@ -125,7 +121,7 @@ async def run_financial_etl(manual: bool = False) -> dict:
             "errors": [],
         }
 
-    print(f"[RUN] 財務 ETL 開始 ({trigger}) — {started}")
+    logger.info(f"[RUN] 財務 ETL 開始 ({trigger}) — {started}")
 
     pool = await get_pool()
     tickers = await _get_tickers_to_sync(pool)
@@ -141,16 +137,16 @@ async def run_financial_etl(manual: bool = False) -> dict:
                 rows = await _fetch_finmind("TaiwanStockFinancialStatements", ticker, start_date)
                 inserted = await _insert_stmt_rows(pool, rows)
                 total_rows += inserted
-                print(f"  [OK] {ticker} 財務報表：新增 {inserted} 筆")
+                logger.info(f"  [OK] {ticker} 財務報表：新增 {inserted} 筆")
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
-            print(f"  !! {msg}")
+            logger.warning(f"  !! {msg}")
             break
         except Exception as e:
             msg = f"{ticker} 財務報表: {e}"
             errors.append(msg)
-            print(f"  [ERR] {msg}")
+            logger.error(f"  [ERR] {msg}")
 
         await asyncio.sleep(0.3)
 
@@ -161,16 +157,16 @@ async def run_financial_etl(manual: bool = False) -> dict:
                 rows = await _fetch_finmind("TaiwanStockMonthRevenue", ticker, start_date)
                 inserted = await _insert_revenue_rows(pool, rows)
                 total_rows += inserted
-                print(f"  [OK] {ticker} 月營收：新增 {inserted} 筆")
+                logger.info(f"  [OK] {ticker} 月營收：新增 {inserted} 筆")
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
-            print(f"  !! {msg}")
+            logger.warning(f"  !! {msg}")
             break
         except Exception as e:
             msg = f"{ticker} 月營收: {e}"
             errors.append(msg)
-            print(f"  [ERR] {msg}")
+            logger.error(f"  [ERR] {msg}")
 
         await asyncio.sleep(0.3)
 
@@ -201,7 +197,7 @@ async def run_financial_etl(manual: bool = False) -> dict:
     except Exception:
         logger.exception("Failed to persist financial ETL run to DB")
 
-    print(f"[OK] 財務 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
+    logger.info(f"[OK] 財務 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
     return _last_run
 
 

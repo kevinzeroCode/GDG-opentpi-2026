@@ -4,7 +4,7 @@ import threading
 from datetime import datetime, timezone, timedelta
 from typing import Any
 import asyncpg
-from app.services.db_service import get_pool, save_etl_run, get_last_etl_run
+from app.services.db_service import get_pool, insert_count, save_etl_run, get_last_etl_run
 from app.services.finmind_client import QuotaExceededError
 
 logger = logging.getLogger(__name__)
@@ -42,27 +42,26 @@ async def _fetch_finmind(dataset: str, ticker: str, start_date: str) -> list[dic
 async def _insert_institutional_rows(pool: asyncpg.Pool, rows: list[dict]) -> int:
     if not rows:
         return 0
-    values = [
-        (
+    # 同一 (stock_id, date, name) 只保留最後一筆，避免 ON CONFLICT DO UPDATE 在同一語句中重複作用同一列
+    dedup: dict[tuple, tuple] = {}
+    for row in rows:
+        key = (row["stock_id"], row["date"], str(row["name"]))
+        dedup[key] = (
             row["stock_id"],
             datetime.strptime(row["date"], "%Y-%m-%d").date(),
             str(row["name"]),
             int(row.get("buy", 0)) // 1000,   # FinMind 單位為股，除 1000 轉換為張
             int(row.get("sell", 0)) // 1000,
         )
-        for row in rows
-    ]
-    await pool.executemany(
-        """
-        INSERT INTO stock_institutional_investors (stock_id, date, name, buy, sell)
-        VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (stock_id, date, name) DO UPDATE SET
-            buy  = EXCLUDED.buy,
-            sell = EXCLUDED.sell
-        """,
-        values,
+    return await insert_count(
+        pool, "stock_institutional_investors",
+        ["stock_id", "date", "name", "buy", "sell"],
+        ["text", "date", "text", "bigint", "bigint"],
+        list(dedup.values()),
+        "ON CONFLICT (stock_id, date, name) DO UPDATE SET buy = EXCLUDED.buy, sell = EXCLUDED.sell "
+        "WHERE stock_institutional_investors.buy IS DISTINCT FROM EXCLUDED.buy "
+        "OR stock_institutional_investors.sell IS DISTINCT FROM EXCLUDED.sell",
     )
-    return len(values)
 
 
 async def _insert_margin_rows(pool: asyncpg.Pool, rows: list[dict]) -> int:
@@ -83,20 +82,15 @@ async def _insert_margin_rows(pool: asyncpg.Pool, rows: list[dict]) -> int:
         )
         for row in rows
     ]
-    await pool.executemany(
-        """
-        INSERT INTO stock_margin_purchase (
-            stock_id, date,
-            margin_purchase_buy, margin_purchase_sell,
-            margin_purchase_cash_repay, margin_purchase_today_balance,
-            short_sale_buy, short_sale_sell,
-            short_sale_today_balance, offset_loan_and_short
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-        ON CONFLICT (stock_id, date) DO NOTHING
-        """,
+    return await insert_count(
+        pool, "stock_margin_purchase",
+        ["stock_id", "date", "margin_purchase_buy", "margin_purchase_sell",
+         "margin_purchase_cash_repay", "margin_purchase_today_balance",
+         "short_sale_buy", "short_sale_sell", "short_sale_today_balance", "offset_loan_and_short"],
+        ["text", "date", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint"],
         values,
+        "ON CONFLICT (stock_id, date) DO NOTHING",
     )
-    return len(values)
 
 
 async def _get_tickers_to_sync(pool: asyncpg.Pool) -> list[str]:
@@ -126,7 +120,7 @@ async def run_chips_etl(manual: bool = False) -> dict:
             "errors": [],
         }
 
-    print(f"[RUN] 籌碼 ETL 開始 ({trigger}) — {started}")
+    logger.info(f"[RUN] 籌碼 ETL 開始 ({trigger}) — {started}")
 
     pool = await get_pool()
     tickers = await _get_tickers_to_sync(pool)
@@ -142,16 +136,16 @@ async def run_chips_etl(manual: bool = False) -> dict:
                 rows = await _fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", ticker, start_date)
                 inserted = await _insert_institutional_rows(pool, rows)
                 total_rows += inserted
-                print(f"  [OK] {ticker} 三大法人：新增 {inserted} 筆")
+                logger.info(f"  [OK] {ticker} 三大法人：新增 {inserted} 筆")
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
-            print(f"  !! {msg}")
+            logger.warning(f"  !! {msg}")
             break
         except Exception as e:
             msg = f"{ticker} 三大法人: {e}"
             errors.append(msg)
-            print(f"  [ERR] {msg}")
+            logger.error(f"  [ERR] {msg}")
 
         await asyncio.sleep(0.3)
 
@@ -162,16 +156,16 @@ async def run_chips_etl(manual: bool = False) -> dict:
                 rows = await _fetch_finmind("TaiwanStockMarginPurchaseShortSale", ticker, start_date)
                 inserted = await _insert_margin_rows(pool, rows)
                 total_rows += inserted
-                print(f"  [OK] {ticker} 融資融券：新增 {inserted} 筆")
+                logger.info(f"  [OK] {ticker} 融資融券：新增 {inserted} 筆")
         except QuotaExceededError as e:
             msg = f"FinMind quota exceeded: {e}"
             errors.append(msg)
-            print(f"  !! {msg}")
+            logger.warning(f"  !! {msg}")
             break
         except Exception as e:
             msg = f"{ticker} 融資融券: {e}"
             errors.append(msg)
-            print(f"  [ERR] {msg}")
+            logger.error(f"  [ERR] {msg}")
 
         await asyncio.sleep(0.3)
 
@@ -202,7 +196,7 @@ async def run_chips_etl(manual: bool = False) -> dict:
     except Exception:
         logger.exception("Failed to persist chips ETL run to DB")
 
-    print(f"[OK] 籌碼 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
+    logger.info(f"[OK] 籌碼 ETL 完成 — 共新增 {total_rows} 筆，錯誤 {len(errors)} 個")
     return _last_run
 
 
