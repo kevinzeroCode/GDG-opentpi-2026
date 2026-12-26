@@ -458,16 +458,16 @@
             </div>
             <div class="node gateway">
               <strong>DigiRunner</strong>
-              <span>API Gateway / 代理能力，保留 TWSE、FinMind 與 token 整合用途。</span>
-              <small>localhost:31080</small>
+              <span>API Gateway：FinMind 額度備援閘道，僅內部網路可達，管理台只綁定本機。</span>
+              <small>內部 :18080 ／ 本機管理台 127.0.0.1:31080</small>
             </div>
           </div>
         </div>
 
         <div class="connector">
           <div>/api 進資料中台</div>
-          <div>/twse 可走 Gateway</div>
-          <div>/finmind 可走 Gateway</div>
+          <div>FinMind 額度 ≥ 550 時備援走 Gateway</div>
+          <div>TWSE / Dify 由後端直連（不經 Gateway）</div>
           <div>AI 走 Dify</div>
         </div>
 
@@ -602,22 +602,22 @@
         <div class="card gateway">
           <h3>DigiRunner 的角色</h3>
           <ul>
-            <li>容器：<code>quantdashboardai-digirunner-1</code></li>
-            <li>本機入口：<code>http://localhost:31080</code></li>
-            <li>容器內服務：<code>:18080</code></li>
-            <li>可作為 TWSE、FinMind 等外部 API 的 Gateway / Proxy。</li>
-            <li>後端已有取得 DigiRunner token 的能力。</li>
+            <li>容器服務名：<code>digirunner</code>（內部位址 <code>:18080</code>，後端以 <code>DIGIRUNNER_SERVICE_URL</code> 設定）</li>
+            <li>本機管理台：<code>127.0.0.1:31080</code>（不對外）</li>
+            <li>實際用途：FinMind 日 K 線額度 ≥ 550 次時，由 <code>finmind-stock</code> 路由備援。</li>
+            <li>服務帳號以 base64 傳送密碼；token 只存在後端，不回傳瀏覽器。</li>
+            <li>詳見 <code>digirunner/README.md</code>（架構、安全模型、操作手冊）。</li>
           </ul>
         </div>
 
         <div class="card">
           <h3>目前實際使用方式</h3>
           <p>
-            核心查詢多數由 FastAPI service 直接處理，例如 Dify、FinMind、TWSE、Redis 與 PostgreSQL。
-            DigiRunner 目前更像是系統預留的 API Gateway 能力，之後可以把外部 API 統一收斂到它後面。
+            大部分查詢由 FastAPI 直接處理：TWSE 即時行情、Dify AI 分析、PostgreSQL 與 Redis。
+            DigiRunner 只負責 FinMind 額度備援，這是目前唯一經過 Gateway 的外部資料來源。
           </p>
           <div class="callout">
-            簡單說：FastAPI 是現在主要的資料中台；DigiRunner 是 API Gateway 層，適合未來把外部服務集中管理。
+            簡單說：FastAPI 是主要資料中台；DigiRunner 是 FinMind 的額度備援閘道，且只存在於內部網路。
           </div>
         </div>
       </div>
@@ -638,18 +638,18 @@
           </tr>
           <tr>
             <td><code>/twse/</code></td>
-            <td>nginx / Vite proxy 可導到 DigiRunner 或 TWSE 路徑</td>
-            <td>可把證交所資料包成統一入口。</td>
+            <td>已移除（2026-12）：nginx 不再對外代理</td>
+            <td>TWSE 由後端直接呼叫，前端不需要這條路徑。</td>
           </tr>
           <tr>
             <td><code>/finmind/</code></td>
-            <td>nginx / Vite proxy 可導到 DigiRunner 或 FinMind 路徑</td>
-            <td>可把 FinMind 資料來源放到 Gateway 後面。</td>
+            <td>已移除（2026-12）：nginx 不再對外代理</td>
+            <td>FinMind 只由後端呼叫；額度備援走內部網路的 DigiRunner。</td>
           </tr>
           <tr>
             <td><code>/dgrv4/tptoken/oauth/token</code></td>
-            <td>FastAPI 可向 DigiRunner 取得 gateway token</td>
-            <td>後端可以用服務帳號登入 DigiRunner。</td>
+            <td>後端以服務帳號取得 token（密碼 base64），僅供內部使用、快取於記憶體</td>
+            <td>token 不回傳給瀏覽器；只用於 DigiRunner 內部呼叫。</td>
           </tr>
         </tbody>
       </table>
