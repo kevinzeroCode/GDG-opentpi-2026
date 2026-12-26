@@ -8,3 +8,6 @@ dist/
 data-platform/.env
 data-platform/**/__pycache__/
 data-platform/**/*.pyc
+
+# Claude Code 個人設定（不共享）
+CLAUDE.local.md
