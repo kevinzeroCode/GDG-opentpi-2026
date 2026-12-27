@@ -1,0 +1,34 @@
+# HTTP 轉 HTTPS。Let's Encrypt 的驗證路徑由 Traefik 內部優先處理，不受影響。
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: https-redirect
+  namespace: qd
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: frontend-http
+  namespace: qd
+  labels:
+    app: frontend
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.middlewares: qd-https-redirect@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: quant-opentpi.duckdns.org
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80

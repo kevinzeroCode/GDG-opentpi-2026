@@ -1,0 +1,96 @@
+# DigiRunner：只在叢集內部使用的 FinMind 備援路由。
+# 沒有 Ingress，也沒有對外 port；管理台請用 kubectl port-forward 開啟：
+#   kubectl -n qd port-forward deploy/digirunner 31080:18080
+# 首次啟動後要匯入 digirunner/apis-export.json 並更換 manager 密碼（見 digirunner/README.md）。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: digirunner-data
+  namespace: qd
+  labels:
+    app: digirunner
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: digirunner
+  namespace: qd
+  labels:
+    app: digirunner
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: digirunner
+  template:
+    metadata:
+      labels:
+        app: digirunner
+    spec:
+      containers:
+        - name: digirunner
+          image: tpisoftwareopensource/digirunner-open-source
+          # 映像預設 -Xms2g -Xmx4g，8 GB 的主機放不下；只做一條備援路由，1 GB 就夠
+          args:
+            - -Xms512m
+            - -Xmx1g
+            - -DdigiRunner.token.key-store.path=/opt/digirunner/keys
+            - -Dserver.port=18080
+            - org.springframework.boot.loader.launch.PropertiesLauncher
+          ports:
+            - name: http
+              containerPort: 18080
+          env:
+            - name: TZ
+              value: Asia/Taipei
+            - name: SPRING_DATASOURCE_URL
+              value: jdbc:h2:file:/opt/digirunner/data/dgrdb;DB_CLOSE_DELAY=-1;NON_KEYWORDS=VALUE;Mode=MySQL
+            - name: SPRING_SQL_INIT_CONTINUE_ON_ERROR
+              value: "true"
+          volumeMounts:
+            - name: data
+              mountPath: /opt/digirunner/data
+              subPath: data
+            - name: data
+              mountPath: /opt/digirunner/keys
+              subPath: keys
+          readinessProbe:
+            httpGet:
+              path: /dgrv4/ac4/login
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 768Mi
+            limits:
+              memory: 1792Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: digirunner-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: digirunner
+  namespace: qd
+  labels:
+    app: digirunner
+spec:
+  type: ClusterIP
+  selector:
+    app: digirunner
+  ports:
+    - name: http
+      port: 18080
+      targetPort: http

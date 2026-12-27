@@ -1,17 +1,50 @@
-# GCP 正式環境 overlay：沿用 k8s/ 的所有 manifest（由 ../../k8s 引用），只把映像換成 Artifact Registry 路徑。
+# GCP 正式環境 overlay：沿用 k8s/ 的所有 manifest，加上 DigiRunner、HTTPS 與正式環境設定。
 #
-# 使用前把 <REGION>、<PROJECT_ID>、<REPO> 換成實際值（見 k8s/gcp/README.md），
-# 再 apply：kubectl apply -k deploy/gcp
+# 映像直接在主機上建置並匯入 k3s（deploy/gcp/README.md 第 3 節），不需要映像倉庫。
+# traefik.yaml 屬於 kube-system，只需套用一次：kubectl apply -f deploy/gcp/traefik.yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 resources:
   - ../../k8s
+  - digirunner.yaml
+  - https-redirect.yaml
 
-images:
-  - name: qd-data-platform
-    newName: <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO>/data-platform
-    newTag: "<GIT_SHA>"
-  - name: qd-frontend
-    newName: <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO>/frontend
-    newTag: "<GIT_SHA>"
+patches:
+  # 指定網域並啟用 HTTPS（憑證由 traefik.yaml 設定的 le 自動申請）
+  - target:
+      kind: Ingress
+      name: frontend
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          traefik.ingress.kubernetes.io/router.entrypoints: websecure
+          traefik.ingress.kubernetes.io/router.tls: "true"
+          traefik.ingress.kubernetes.io/router.tls.certresolver: le
+      - op: add
+        path: /spec/rules/0/host
+        value: quant-opentpi.duckdns.org
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: app-config
+        namespace: qd
+      data:
+        # Firebase 專案 ID 是公開值（前端也看得到），少了它登入會失敗
+        FIREBASE_PROJECT_ID: gdg-opentpi
+        DIFY_INTERNAL_URL: https://api.dify.ai/v1
+        DIGIRUNNER_SERVICE_URL: http://digirunner:18080
+        CORS_ORIGINS: https://quant-opentpi.duckdns.org
+  # API 啟動時若連不上資料庫就不會建表；首次部署與主機重開機時先等資料庫就緒
+  - target:
+      kind: Deployment
+      name: data-platform|worker
+    patch: |-
+      - op: add
+        path: /spec/template/spec/initContainers
+        value:
+          - name: wait-for-postgres
+            image: postgres:16-alpine
+            command: ["sh", "-c", "until pg_isready -h postgres -U postgres -d stockdb; do sleep 2; done"]

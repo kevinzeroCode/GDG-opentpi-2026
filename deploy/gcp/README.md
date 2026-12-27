@@ -1,88 +1,100 @@
 # GCP 部署手冊（單台 VM + k3s）
 
-對應路線圖：**GCP VM 上安裝原生 k3s**，應用 manifest 沿用 `k8s/`，本 overlay 只替換映像位址。
+一台 VM 跑原生 k3s。應用的 manifest 沿用 `k8s/`，本 overlay 只加上正式環境需要的部分：網域與 HTTPS、DigiRunner、正式設定值。
 
-> 本文件的指令需要在你的 GCP 專案中執行（我無法存取你的專案與帳單）。下列 `<...>` 需替換為實際值，且不要把實際值寫回 repo。
+映像直接在主機上建置並匯入 k3s，不需要映像倉庫。`<...>` 請換成實際值，不要把實際值寫回 repo。
 
-## 0. 規格建議
+## 檔案
 
-- 機型：`e2-standard-2`（2 vCPU / 8 GB）。目前 PostgreSQL、Redis、API、worker、frontend 的 requests 合計約 0.7 GB（postgres 256Mi、redis 64Mi、api 192Mi、worker 192Mi、frontend 32Mi），8 GB 留有餘裕。
-- 系統：Ubuntu 22.04 LTS，開機碟 30 GB。
-- 區域：建議 `asia-east1`（台灣彰化）。
+| 檔案 | 用途 | 在哪裡執行 |
+|---|---|---|
+| `create-vm.sh` | 建立網路、防火牆、固定 IP 與 VM | Cloud Shell |
+| `setup-vm.sh` | 安裝 k3s 與建置用的 Docker，產生機密 | VM（一次） |
+| `traefik.yaml` | 真實訪客 IP、自動申請與更新 HTTPS 憑證 | VM（一次） |
+| `deploy.sh` | 建置映像並部署目前的 commit | VM（每次更新） |
+| `set-secret.sh` | 設定 Dify、FinMind 等金鑰 | VM |
+| `import-digirunner-routes.py` | 把 `digirunner/apis-export.json` 匯入 DigiRunner | 見第 5 節 |
+| `kustomization.yaml`、`digirunner.yaml`、`https-redirect.yaml` | overlay 內容，由 `deploy.sh` 套用 | — |
+| `../gcp-ip-only/` | 網域還沒指過來時，先用 IP 測試 | — |
 
-## 1. 建立 VM 與防火牆
+## 1. 建立 VM
 
-```bash
-export PROJECT_ID=<PROJECT_ID>
-export ZONE=asia-east1-b
-gcloud config set project $PROJECT_ID
-gcloud services enable compute.googleapis.com artifactregistry.googleapis.com
-
-gcloud compute instances create qd-k3s \
-  --zone=$ZONE --machine-type=e2-standard-2 \
-  --image-family=ubuntu-2204-lts --image-project=ubuntu-os-cloud \
-  --boot-disk-size=30GB --tags=qd-web
-
-# 只開放 80/443 給公開網路；22 限制來源 IP；6443（k8s API）不對外開放
-gcloud compute firewall-rules create qd-allow-web \
-  --allow=tcp:80,tcp:443 --target-tags=qd-web --source-ranges=0.0.0.0/0
-gcloud compute firewall-rules create qd-allow-ssh \
-  --allow=tcp:22 --target-tags=qd-web --source-ranges=<YOUR_IP>/32
-```
-
-## 2. 在 VM 上安裝 k3s
+在 GCP Console 右上角的 Cloud Shell 執行。先用 `DRY_RUN=1` 看會建立什麼：
 
 ```bash
-gcloud compute scp k8s/install-k3s.sh qd-k3s:~ --zone=$ZONE
-gcloud compute ssh qd-k3s --zone=$ZONE
-bash ~/install-k3s.sh      # 完成後 kubectl get nodes 應為 Ready
+gcloud config set project <PROJECT_ID>
+DRY_RUN=1 bash deploy/gcp/create-vm.sh
+bash deploy/gcp/create-vm.sh
 ```
 
-k3s 內建 Traefik（Ingress）與 local-path 儲存，與本機 k3d 相同，因此 manifest 不需修改。
+- 預設 `e2-standard-2`（2 vCPU / 8 GB）、Ubuntu 22.04、30 GB。**建立後開始計費**，不用時請停機。
+- 對外只開 80、443。SSH 只能經由 Google IAP 連線，k8s API（6443）不對外開放。
+- 使用固定 IP，重開機後不會變。
 
-## 3. 映像推送到 Artifact Registry
+## 2. 準備主機
 
 ```bash
-export REGION=asia-east1
-export REPO=qd
-export TAG=$(git rev-parse --short HEAD)
-
-gcloud artifacts repositories create $REPO --repository-format=docker --location=$REGION
-gcloud auth configure-docker $REGION-docker.pkg.dev
-
-docker build -t $REGION-docker.pkg.dev/$PROJECT_ID/$REPO/data-platform:$TAG data-platform
-docker build -t $REGION-docker.pkg.dev/$PROJECT_ID/$REPO/frontend:$TAG .
-docker push $REGION-docker.pkg.dev/$PROJECT_ID/$REPO/data-platform:$TAG
-docker push $REGION-docker.pkg.dev/$PROJECT_ID/$REPO/frontend:$TAG
+gcloud compute ssh qd-k3s --zone=asia-east1-b --tunnel-through-iap
+git clone --branch dev https://github.com/kevinzeroCode/GDG-opentpi-2026.git app && cd app
+bash deploy/gcp/setup-vm.sh
+kubectl apply -f deploy/gcp/traefik.yaml
 ```
 
-前端映像建置使用已追蹤的 `.env.production`（不含私有金鑰）。
+資料庫密碼與 JWT 等機密在主機上隨機產生，不寫檔也不顯示。重跑 `setup-vm.sh` 不會覆蓋既有機密。
 
-## 4. 建立機密（在 VM 上，不寫入 repo）
+## 3. 部署
+
+先把網域的 A 記錄指到主機的固定 IP，再執行：
 
 ```bash
-kubectl apply -f k8s/00-namespace.yaml
-kubectl -n qd create secret generic postgres-secret --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)"
-kubectl -n qd create secret generic app-secret \
-  --from-literal=JWT_SECRET="$(openssl rand -hex 32)" \
-  --from-literal=DIGIRUNNER_PASSWORD='<DigiRunner 實際密碼>' \
-  --from-literal=SCHEDULER_SECRET="$(openssl rand -hex 24)"
+bash deploy/gcp/deploy.sh
 ```
 
-正式機密之後可改用 Secret Manager，目前先用 Secret。
-
-## 5. 替換映像並部署
-
-在 VM 上的 repo 副本中，把 `deploy/gcp/kustomization.yaml` 裡的 `<REGION>`、`<PROJECT_ID>`、`<REPO>`、`<GIT_SHA>` 換成實際值，然後：
+憑證由 Traefik 向 Let's Encrypt 自動申請，約一分鐘內完成。**網域還沒指過來之前不要跑正式 overlay**，否則憑證會申請失敗，重試太多次會被 Let's Encrypt 限流。這時先用 IP 測試（沒有 HTTPS，請勿登入）：
 
 ```bash
-kubectl apply -k deploy/gcp
-kubectl -n qd get pods
+OVERLAY=deploy/gcp-ip-only bash deploy/gcp/deploy.sh
 ```
 
-## 6. 搬移既有資料（從 compose 切換時必做）
+換網域時要一起改：`kustomization.yaml`（Ingress 的 host、`CORS_ORIGINS`）、`https-redirect.yaml`，以及**雲端 Dify 工作流的「HTTP 請求」節點**。該節點是透過這個網域抓股價，沒改的話 AI 查詢會等到逾時並回 502。
 
-k8s 的 PostgreSQL 是空的。切換前先把 compose 的資料搬過來，否則歷史資料會遺失：
+## 4. 設定金鑰
+
+```bash
+bash deploy/gcp/set-secret.sh DIFY_API_KEY
+```
+
+輸入時畫面不會顯示，完成後會自動重啟後端與 worker。
+
+| 名稱 | 必要性 |
+|---|---|
+| `DIFY_API_KEY` | 必要，沒有就無法使用 AI 查詢 |
+| `DIFY_CHAT_API_KEY` | 選填，一般問答改用多輪對話；沒設定時由上面的工作流回答 |
+| `FINMIND_TOKEN` | 選填，提高 FinMind 的用量上限 |
+| `DIGIRUNNER_PASSWORD` | 選填 |
+
+## 5. DigiRunner
+
+只在叢集內使用（FinMind 用量偏高時的備援出口），沒有對外開放，請維持這樣：它的路由不需要驗證。
+
+首次部署後匯入路由，指令寫在 `import-digirunner-routes.py` 開頭。
+
+## 6. 更新版本
+
+```bash
+cd ~/app && git pull && bash deploy/gcp/deploy.sh
+```
+
+## 7. 搬移既有資料（從舊主機切換時）
+
+| 資料 | 原本在哪裡 | 怎麼處理 |
+|---|---|---|
+| 登入帳號 | Firebase Auth | 不用搬，同一組帳號密碼可直接登入 |
+| 自選股清單 | Firestore（登入時）與瀏覽器 | 用 `data-platform/scripts/migrate_firestore_watchlist.py` 匯入，說明在檔案開頭 |
+| 持股數與成本 | 只在使用者的瀏覽器 | 沒有搬移工具。新版登入後改用新的欄位，舊資料仍在，但登入時看不到 |
+| 股價、籌碼、財報 | 舊主機的 PostgreSQL | 重新跑 ETL |
+
+若要保留舊資料庫的完整歷史，請在**第一次啟動後端之前**匯入，資料表已存在時匯入會衝突：
 
 ```bash
 # 在仍在執行 compose 的機器上
@@ -92,22 +104,18 @@ docker compose -f data-platform/docker-compose.yml exec -T postgres pg_dump -U p
 kubectl -n qd exec -i deploy/postgres -- psql -U postgres -d stockdb < stockdb.sql
 ```
 
-## 7. 切換注意事項（避免雙重執行）
+## 8. 注意事項
 
-- **不可同時讓 compose 與 k8s 的 worker 執行**：兩邊各有自己的 Redis，鎖不互通，ETL 會被執行兩次。切換時先停止 compose 的 `worker` 與 `data-platform`，再啟動 k8s。
-- 切換後 `deploy.yml` 仍是 compose 流程（SSH 後 `docker compose restart`）。在改為 k8s 部署流程之前，**不要**讓 push 到 `main` 觸發的部署覆蓋 k8s 的資源。這需要你決定切換時程後再改。
-- 排程由 k8s 的 worker 負責（18:05 / 18:30 / 每月 1 日 09:00），**不需要**另外建立 Cloud Scheduler 工作；否則會重複執行。`/api/etl/tasks/*` 端點保留給手動或外部觸發。
-
-## 8. 對外網域與 HTTPS（需要你決定）
-
-- 目前前端只有 HTTP。正式上線需要網域（A 記錄指向 VM 外部 IP）與 TLS 憑證（例如 cert-manager + Let's Encrypt，或前面加 GCP Load Balancer）。
-- 這需要你的網域，我無法代為決定。
+- **compose 與 k8s 的 worker 不可同時對同一份資料執行**：兩邊各有自己的 Redis，鎖不互通，ETL 會重複執行。
+- **`.github/workflows/deploy.yml` 仍是舊主機的 compose 流程**。改好之前，push 到 `main` 不會更新這台主機。
+- 排程由 worker 負責（18:05 / 18:30 / 每月 1 日 09:00），不需要另外建立 Cloud Scheduler 工作。
+- 目前沒有資料庫自動備份。
 
 ## 9. 驗證清單
 
-- [ ] `kubectl get nodes` 為 Ready
 - [ ] `kubectl -n qd get pods` 全部 Running
-- [ ] `curl -I http://<VM_EXTERNAL_IP>/` 回 200
-- [ ] `curl http://<VM_EXTERNAL_IP>/api/etl/status/chips` 回 JSON
-- [ ] 手動觸發 `POST /api/etl/sync/chips`，`etl_runs` 有新紀錄
-- [ ] `kubectl -n qd logs deploy/worker` 顯示排程已註冊並開始消費
+- [ ] `curl -I https://<網域>/` 回 200，且 `http://` 會轉到 `https://`
+- [ ] `curl https://<網域>/api/etl/status` 回 JSON
+- [ ] 查詢 2330 有指標與解說
+- [ ] 未登入時 `POST /api/watchlist` 回 401
+- [ ] `kubectl -n kube-system rollout restart deploy/traefik` 後 HTTPS 仍正常

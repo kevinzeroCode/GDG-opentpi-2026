@@ -1,0 +1,39 @@
+# k3s 內建 Traefik 的設定（套用一次即可，k3s 會自動重新部署 Traefik）：
+#   1. 保留訪客的真實 IP，流量限制才會依「每個人」計算
+#   2. 自動向 Let's Encrypt 申請與更新 HTTPS 憑證（HTTP-01，需要網域已指到這台主機）
+#   3. HTTP 一律轉到 HTTPS
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    service:
+      spec:
+        externalTrafficPolicy: Local
+    persistence:
+      enabled: true
+    # 單一副本搭配 ReadWriteOnce 的憑證檔，不能新舊同時執行
+    updateStrategy:
+      type: Recreate
+      rollingUpdate: null
+    podSecurityContext:
+      fsGroup: 65532
+    # fsGroup 會在每次重啟時把憑證檔改成 660，但 Traefik 只接受 600，否則自動憑證會停用
+    deployment:
+      initContainers:
+        - name: fix-acme-permissions
+          image: busybox:1.37
+          command: ["sh", "-c", "[ ! -f /data/acme.json ] || chmod 600 /data/acme.json"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+    additionalArguments:
+      - --certificatesresolvers.le.acme.storage=/data/acme.json
+      - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web

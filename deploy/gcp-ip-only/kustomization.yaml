@@ -1,0 +1,24 @@
+# 網域還沒指到這台主機之前，先用 http://<主機 IP>/ 測試（沒有 HTTPS，請勿登入）。
+# 正式上線改用上一層的 deploy/gcp。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../gcp
+
+patches:
+  - target:
+      kind: Ingress
+      name: frontend$
+    patch: |-
+      - op: remove
+        path: /metadata/annotations
+      - op: remove
+        path: /spec/rules/0/host
+  - patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: frontend-http
+        namespace: qd
