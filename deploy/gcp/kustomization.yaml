@@ -9,6 +9,7 @@ resources:
   - ../../k8s
   - digirunner.yaml
   - https-redirect.yaml
+  - backup.yaml
 
 patches:
   # 指定網域並啟用 HTTPS（憑證由 traefik.yaml 設定的 le 自動申請）
