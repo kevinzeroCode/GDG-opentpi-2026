@@ -1,7 +1,6 @@
 # QuantDashboard AI — 智能台股量化分析助手
 
 [![CI](https://github.com/kevinzeroCode/GDG-opentpi-2026/actions/workflows/ci.yml/badge.svg)](https://github.com/kevinzeroCode/GDG-opentpi-2026/actions/workflows/ci.yml)
-[![Deploy](https://github.com/kevinzeroCode/GDG-opentpi-2026/actions/workflows/deploy.yml/badge.svg)](https://github.com/kevinzeroCode/GDG-opentpi-2026/actions/workflows/deploy.yml)
 ![React](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
@@ -30,7 +29,7 @@ flowchart TD
     User["🖥️ User Browser\nReact SPA"]
     DNS["🌐 DuckDNS\nquant-opentpi.duckdns.org"]
 
-    subgraph GCP["☁️ GCP Compute Engine · asia-east1-b · 104.199.213.119"]
+    subgraph GCP["☁️ GCP Compute Engine · asia-east1-b"]
         subgraph APP["Docker Compose: app"]
             NGINX["nginx\nPort 443 SSL · Port 80 → redirect HTTPS"]
             CERTBOT["certbot\nSSL Auto-Renewal"]
@@ -224,7 +223,7 @@ GDG-opentpi-2026/
 │   └── 儀錶板測試.yml              # Dify Workflow DSL（匯入用）
 └── .github/workflows/
     ├── ci.yml                      # PR 自動建置驗證
-    └── deploy.yml                  # push to main 自動部署 GCP
+    └── security.yml                # 安全性掃描
 ```
 
 ---
@@ -269,12 +268,12 @@ GDG-opentpi-2026/
 - [x] 動態 ETL 追蹤（自動加入用戶查詢過的股票）
 - [x] 非交易日備援（TWSE 無開盤價時改用 DB 最後交易日）
 - [x] 上市 + 上櫃全台股支援（FinMind HTTPS）
-- [x] GCP VM 部署（Docker + GitHub Actions CI/CD）
-- [x] 自動 deploy（push to main 同步前端 + data-platform）
+- [x] GCP VM 部署（k3s）
+- [x] 自動 deploy（主機定時檢查 main，見 `deploy/gcp/README.md`）
 
 ### ✅ Phase 4 — 雲端強化
 - [x] HTTPS + 自訂網域（Let's Encrypt + DuckDNS + nginx SSL）
-- [x] GCP 靜態 IP（104.199.213.119）
+- [x] GCP 靜態 IP
 - [ ] Firebase Auth 整合（Google 登入）
 - [ ] 監控 & 告警（Uptime Robot / GCP Monitoring）
 

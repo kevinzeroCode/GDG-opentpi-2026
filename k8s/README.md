@@ -74,4 +74,4 @@ kubectl apply -f k8s/60-frontend.yaml
 
 ## GCP 正式環境
 
-見 `deploy/gcp/README.md`（VM、k3s 安裝、映像推送、資料搬移與切換注意事項）。
+見 `deploy/gcp/README.md`（建立 VM、部署腳本、HTTPS、金鑰設定與資料搬移）。

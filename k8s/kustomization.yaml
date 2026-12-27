@@ -16,6 +16,7 @@ resources:
 
 configMapGenerator:
   - name: frontend-nginx
+    namespace: qd
     files:
       - default.conf=frontend/default.conf
     options:

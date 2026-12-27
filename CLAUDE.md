@@ -57,7 +57,8 @@ git worktree remove ../GDG-opentpi-2026-14
   - `services/`：`db_service.py`（asyncpg、建表）、`cache_service.py`（Redis，`get_redis()`）、`etl_service.py`、`chips_service.py`、`financial_service.py`、`finmind_client.py`、`twse_service.py`、`dify_service.py`
 - `data-platform/docker-compose.yml`：postgres、redis、data-platform（本週新增 worker）
 - `docker-compose.yml`（根目錄）：frontend、nginx、certbot、digirunner
-- `.github/workflows/`：`ci.yml`、`security.yml`、`deploy.yml`（push 到 `main` 會自動部署到正式機）
+- `.github/workflows/`：`ci.yml`、`security.yml`
+- `deploy/gcp/`：正式機（GCP VM + k3s）的部署腳本。啟用自動部署後，主機每 5 分鐘檢查 `main` 並部署新版本
 
 ## 常用指令
 
@@ -78,7 +79,7 @@ pytest                            # pyproject.toml 已設 asyncio_mode=auto、te
 
 | 人 | 範圍 | 負責的檔案 |
 |---|---|---|
-| A（待定） | E2：ETL 移到 worker、對外呼叫改經 DigiRunner（#8–#11） | `app/main.py`、`app/routers/etl.py`、`app/worker.py`（新）、`app/services/events.py`（新）、`app/services/etl_service.py`、`app/services/finmind_client.py`、`app/services/twse_service.py`、`app/services/dify_service.py`、`digirunner/apis-export.json`、`data-platform/docker-compose.yml`、`.github/workflows/deploy.yml` |
+| A（待定） | E2：ETL 移到 worker、對外呼叫改經 DigiRunner（#8–#11） | `app/main.py`、`app/routers/etl.py`、`app/worker.py`（新）、`app/services/events.py`（新）、`app/services/etl_service.py`、`app/services/finmind_client.py`、`app/services/twse_service.py`、`app/services/dify_service.py`、`digirunner/apis-export.json`、`data-platform/docker-compose.yml`、`deploy/gcp/` |
 | B（kevinzeroCode） | E1：Firebase 身分統一（#12–#15） | `app/routers/auth.py`、`app/routers/watchlist.py`、`app/services/auth_service.py`、`db_service.py` 的 users／watchlist 段、`src/hooks/useAuth.js`、`src/utils/watchlist.js`、`src/utils/authToken.js`（新）、`src/App.jsx` |
 | 共用 | — | `requirements.txt`、`app/config.py`（A 加 DigiRunner 設定、B 加 `FIREBASE_PROJECT_ID`，各加自己的欄位，合併時注意衝突） |
 
@@ -131,7 +132,7 @@ pytest                            # pyproject.toml 已設 asyncio_mode=auto、te
 - 功能分支從 `dev` 開：`feat/e2-worker`、`feat/e1-firebase-auth` 這類名稱。
 - PR 開到 `dev`，**必須由另一個人 review** 才能合併。PR 一開就 review（24 小時內），通過就各自合併，不用等對方的 PR。
 - 共用檔案（`config.py`、`requirements.txt`）各自只新增自己的行；先合併的先合，後合併的 rebase 一次。
-- 週日由兩人一起把 `dev` 合併到 `main`。⚠️ push 到 `main` 會自動部署到正式機，不要直接 push `main`。
+- 週日由兩人一起把 `dev` 合併到 `main`。⚠️ `main` 的新版本會由主機自動部署到正式機，不要直接 push `main`。
 - PR 描述寫上對應的 issue（`Closes #9`）。
 
 ## 密鑰

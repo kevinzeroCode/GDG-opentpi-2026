@@ -1,0 +1,91 @@
+# 每天 03:30 備份資料庫，保留最近 7 份。
+# 備份放在同一台主機的另一個磁碟區：可以救回誤刪或改壞的資料，但主機或硬碟整個不見時救不回來。
+# 查看與還原：bash deploy/gcp/restore-db.sh
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-backup
+  namespace: qd
+  labels:
+    app: postgres-backup
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-backup
+  namespace: qd
+  labels:
+    app: postgres-backup
+spec:
+  schedule: "30 3 * * *"
+  timeZone: Asia/Taipei
+  concurrencyPolicy: Forbid
+  # 主機剛好在重開機時，兩小時內仍會補跑
+  startingDeadlineSeconds: 7200
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: postgres-backup
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsUser: 70
+            runAsGroup: 70
+            fsGroup: 70
+            runAsNonRoot: true
+          containers:
+            - name: backup
+              image: postgres:16-alpine
+              env:
+                - name: TZ
+                  value: Asia/Taipei
+                - name: PGHOST
+                  value: postgres
+                - name: PGUSER
+                  value: postgres
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres-secret
+                      key: POSTGRES_PASSWORD
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  f="stockdb-$(date +%Y%m%d-%H%M%S).dump"
+                  # 先寫暫存檔，確認能讀取才改成正式檔名，避免留下壞掉的備份
+                  rm -f /backup/*.tmp
+                  pg_dump -Fc -d stockdb -f "/backup/$f.tmp"
+                  pg_restore --list "/backup/$f.tmp" > /dev/null
+                  mv "/backup/$f.tmp" "/backup/$f"
+                  ls -1 /backup/stockdb-*.dump | sort -r | tail -n +8 | xargs -r rm --
+                  echo "備份完成：$f（$(du -h "/backup/$f" | cut -f1)），目前共 $(ls -1 /backup/*.dump | wc -l) 份"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: backup
+                  mountPath: /backup
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+          volumes:
+            - name: backup
+              persistentVolumeClaim:
+                claimName: postgres-backup
