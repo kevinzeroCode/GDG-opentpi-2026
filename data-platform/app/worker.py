@@ -50,6 +50,9 @@ logger = logging.getLogger("worker")
 # 續期間隔：TTL 的三分之一，即使錯過一次續期仍有兩次機會在 TTL 內續上
 RENEW_INTERVAL_SECONDS = LOCK_TTL_SECONDS // 3
 
+# 排程錯過觸發時刻後，多久以內仍要補跑
+MISFIRE_GRACE_SECONDS = 3600
+
 STREAM = "etl.requested"
 GROUP = "etl-worker"
 TZ = "Asia/Taipei"
@@ -161,7 +164,11 @@ async def _handle_etl_requested(envelope: dict[str, Any]) -> None:
 
 
 def _build_scheduler() -> AsyncIOScheduler:
-    scheduler = AsyncIOScheduler(timezone=TZ)
+    # APScheduler 預設只容許延遲 1 秒：觸發時刻若剛好忙碌或主機暫停，當天的 ETL 會被略過
+    scheduler = AsyncIOScheduler(
+        timezone=TZ,
+        job_defaults={"misfire_grace_time": MISFIRE_GRACE_SECONDS, "coalesce": True},
+    )
     # 股價 — 每日 18:05（與 main.py 原設定相同）
     scheduler.add_job(
         _scheduled, CronTrigger(hour=18, minute=5, timezone=TZ),

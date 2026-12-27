@@ -1,5 +1,6 @@
 """events.py：發布、消費、冪等、重試與死信，使用 fakeredis 驗證 Redis Streams 行為。"""
 
+import asyncio
 import json
 
 import fakeredis
@@ -116,3 +117,34 @@ async def test_ensure_group_is_idempotent(redis_client):
     await events.ensure_group(STREAM, GROUP)  # 第二次應忽略 BUSYGROUP
     groups = await redis_client.xinfo_groups(STREAM)
     assert len(groups) == 1
+
+
+async def test_cancelled_handler_is_processed_again_after_restart(redis_client):
+    """worker 重啟時處理到一半的事件不能遺失：重啟後要能再次處理。"""
+    await events.publish_event(STREAM, "etl.requested", {"job": "stock"}, idempotency_key="cut1")
+    await events.ensure_group(STREAM, GROUP)
+    [(_, [(mid, fields)])] = await redis_client.xreadgroup(GROUP, "old", {STREAM: ">"}, count=1)
+    started = asyncio.Event()
+
+    async def slow_handler(envelope):
+        started.set()
+        await asyncio.sleep(60)
+
+    task = asyncio.create_task(
+        events._process_one(redis_client, STREAM, GROUP, mid, fields, slow_handler)
+    )
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (await redis_client.xpending(STREAM, GROUP))["pending"] == 1
+
+    handled = []
+
+    async def handler(envelope):
+        handled.append(envelope["idempotency_key"])
+
+    for item in await events._reclaim_stale(redis_client, STREAM, GROUP, "new", min_idle_ms=0):
+        await events._process_one(redis_client, STREAM, GROUP, item[0], item[1], handler)
+    assert handled == ["cut1"]
+    assert (await redis_client.xpending(STREAM, GROUP))["pending"] == 0
