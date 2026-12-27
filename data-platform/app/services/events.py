@@ -115,6 +115,12 @@ async def _process_one(
 
     try:
         await handler(envelope)
+    except asyncio.CancelledError:
+        # worker 關閉（例如重新部署）時處理到一半會被取消。CancelledError 不屬於 Exception，
+        # 不另外釋放冪等鍵的話，重啟後會把這個事件當成已處理而略過
+        await _release_idempotency(r, stream, group, key)
+        logger.warning("事件 %s 處理中被取消，保留在 pending 等待重啟後處理", message_id)
+        raise
     except Exception:
         await _release_idempotency(r, stream, group, key)
         logger.exception("事件 %s 處理失敗，保留在 pending 等待重試", message_id)
