@@ -1,8 +1,9 @@
 import os
 import uuid
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 
+from app.routers.auth import get_current_user
 from app.services.db_service import get_last_etl_run
 from app.services.etl_service import get_last_run_status
 from app.services.events import publish_event
@@ -12,6 +13,9 @@ from app.services.locks import is_job_running
 router = APIRouter(prefix="/api/etl", tags=["etl"])
 
 ETL_REQUESTED = "etl.requested"
+
+# 手動觸發會消耗 FinMind 每日額度，必須登入；查詢狀態的 GET 維持公開。
+_LOGIN_REQUIRED = [Depends(get_current_user)]
 
 
 async def _enqueue(job: str, manual: bool) -> dict:
@@ -44,9 +48,9 @@ async def _latest_run(job: str) -> dict:
     return run or {"status": "none"}
 
 
-@router.post("/sync")
+@router.post("/sync", dependencies=_LOGIN_REQUIRED)
 async def trigger_sync():
-    """手動觸發股價 ETL 同步（排入佇列，立即回傳）。"""
+    """手動觸發股價 ETL 同步（需登入；排入佇列，立即回傳）。"""
     return await _trigger(
         "stock",
         manual=True,
@@ -77,9 +81,9 @@ async def get_tracked_tickers():
     return {"count": len(tickers), "tickers": sorted(tickers)}
 
 
-@router.post("/sync/financial")
+@router.post("/sync/financial", dependencies=_LOGIN_REQUIRED)
 async def trigger_financial_sync():
-    """手動觸發財務 ETL（月營收 + 季報，排入佇列）。"""
+    """手動觸發財務 ETL（需登入；月營收 + 季報，排入佇列）。"""
     return await _trigger(
         "financial",
         manual=True,
@@ -94,9 +98,9 @@ async def get_financial_etl_status():
     return await _latest_run("financial")
 
 
-@router.post("/sync/chips")
+@router.post("/sync/chips", dependencies=_LOGIN_REQUIRED)
 async def trigger_chips_sync():
-    """手動觸發籌碼 ETL（三大法人 + 融資融券，排入佇列）。"""
+    """手動觸發籌碼 ETL（需登入；三大法人 + 融資融券，排入佇列）。"""
     return await _trigger(
         "chips",
         manual=True,
