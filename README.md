@@ -245,9 +245,9 @@ GDG-opentpi-2026/
 | `/api/watchlist/{ticker}` | DELETE | 移除自選股 |
 | `/api/etl/status` | GET | 上次 ETL 執行結果 |
 | `/api/etl/tickers` | GET | 下次 ETL 追蹤的股票清單（動態）|
-| `/api/etl/sync` | POST | 手動觸發股價 ETL |
-| `/api/etl/sync/financial` | POST | 手動觸發財務 ETL |
-| `/api/etl/sync/chips` | POST | 手動觸發籌碼 ETL |
+| `/api/etl/sync` | POST | 手動觸發股價 ETL（需登入）|
+| `/api/etl/sync/financial` | POST | 手動觸發財務 ETL（需登入）|
+| `/api/etl/sync/chips` | POST | 手動觸發籌碼 ETL（需登入）|
 
 ---
 
